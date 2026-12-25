@@ -155,11 +155,34 @@ async fn update_config(
     let mut cfg = state.runtime.cfg.write().await;
     cfg.apply_patch(patch)?;
     save_user_config(&state.config_file, &cfg);
-    Ok(json!({
+    let out = json!({
         "ok": true,
         "config": cfg.clone(),
         "has_token": cfg.llm.resolve_api_token().is_some(),
-    }))
+    });
+    drop(cfg);
+
+    // If the microphone is currently listening, restart it so the new dialect/model/token
+    // takes effect immediately instead of continuing with the previous session.
+    let was_listening = state.mic.lock().map(|g| g.is_some()).unwrap_or(false);
+    if was_listening {
+        if let Ok(mut g) = state.mic.lock() {
+            *g = None;
+        }
+        match state.runtime.spawn_mic_loop().await {
+            Ok(handle) => {
+                if let Ok(mut g) = state.mic.lock() {
+                    *g = Some(handle);
+                }
+                let _ = app.emit("skydive-mic-state", true);
+            }
+            Err(err) => {
+                let _ = app.emit("skydive-mic-state", false);
+                tracing::warn!("failed to restart mic after config update: {err}");
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[tauri::command]

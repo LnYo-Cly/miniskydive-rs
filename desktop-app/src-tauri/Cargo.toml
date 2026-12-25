@@ -1,6 +1,6 @@
 [package]
 name = "miniskydive-desktop"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 rust-version = "1.89"
 description = "Native cross-platform desktop companion shell for MiniSkydive-rs (Floating Bar + Tray + Global Hotkey)."

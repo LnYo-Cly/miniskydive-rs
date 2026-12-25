@@ -191,6 +191,8 @@ impl SkyDiveRuntime {
                         let _ = rt.events.send(EngineEvent::Error {
                             message: format!("Realtime voice connect failed: {err}"),
                         });
+                        // Never fall back to HTTP ASR (`api.openai.com`) when a Realtime dialect is selected.
+                        return;
                     }
                 }
             }
