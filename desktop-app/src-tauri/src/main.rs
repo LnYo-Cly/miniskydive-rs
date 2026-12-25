@@ -57,6 +57,41 @@ fn save_user_config(path: &PathBuf, cfg: &AppConfig) {
     }
 }
 
+fn stop_mic_in_state(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if let Ok(mut g) = state.mic.lock() {
+        *g = None;
+    }
+    let _ = app.emit("skydive-mic-state", false);
+}
+
+fn start_mic_if_auto(app: &AppHandle) {
+    let ah = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = ah.state::<AppState>();
+        let auto_mic = state.runtime.cfg.read().await.agent.wake_auto_mic;
+        if !auto_mic {
+            return;
+        }
+        let already_on = state.mic.lock().map(|g| g.is_some()).unwrap_or(false);
+        if already_on {
+            let _ = ah.emit("skydive-mic-state", true);
+            return;
+        }
+        match state.runtime.spawn_mic_loop().await {
+            Ok(handle) => {
+                if let Ok(mut g) = state.mic.lock() {
+                    *g = Some(handle);
+                }
+                let _ = ah.emit("skydive-mic-state", true);
+            }
+            Err(err) => {
+                tracing::warn!("auto-mic on wake unavailable: {err}");
+            }
+        }
+    });
+}
+
 fn toggle_floating_bar(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
         return;
@@ -64,11 +99,13 @@ fn toggle_floating_bar(app: &AppHandle) {
     let visible = win.is_visible().unwrap_or(false);
     if visible {
         let _ = win.hide();
+        stop_mic_in_state(app);
     } else {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
         let _ = app.emit("skydive-wake", true);
+        start_mic_if_auto(app);
     }
 }
 
@@ -145,18 +182,20 @@ async fn stop_task(state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn toggle_mic(state: State<'_, AppState>) -> Result<Value, String> {
+async fn toggle_mic(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
     let currently_on = state.mic.lock().map(|g| g.is_some()).unwrap_or(false);
     if currently_on {
         if let Ok(mut g) = state.mic.lock() {
             *g = None;
         }
+        let _ = app.emit("skydive-mic-state", false);
         return Ok(json!({ "mic_active": false }));
     }
     let handle = state.runtime.spawn_mic_loop().await?;
     if let Ok(mut g) = state.mic.lock() {
         *g = Some(handle);
     }
+    let _ = app.emit("skydive-mic-state", true);
     Ok(json!({ "mic_active": true }))
 }
 
@@ -165,6 +204,7 @@ async fn hide_bar(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.hide();
     }
+    stop_mic_in_state(&app);
     Ok(())
 }
 

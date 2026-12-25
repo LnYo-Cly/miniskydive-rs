@@ -194,6 +194,8 @@ pub enum EngineEvent {
     TaskStopped { task_id: String, reason: String },
     #[serde(rename = "screen.changed")]
     ScreenChanged { seq: u64, changed_ratio: f64 },
+    #[serde(rename = "audio.level")]
+    AudioLevel { dbfs: f64, speaking: bool },
     #[serde(rename = "error")]
     Error { message: String },
 }

@@ -238,6 +238,8 @@ pub struct AgentConfig {
     pub jpeg_quality: u8,
     pub esc_monitor: bool,
     pub mic_enabled: bool,
+    /// Automatically start microphone listening when woken by the global shortcut.
+    pub wake_auto_mic: bool,
     /// Global keyboard shortcut toggling the desktop Floating Bar (e.g. `Ctrl+Shift+Space`).
     pub wake_shortcut: String,
 }
@@ -257,6 +259,7 @@ impl Default for AgentConfig {
             jpeg_quality: 65,
             esc_monitor: true,
             mic_enabled: false,
+            wake_auto_mic: true,
             wake_shortcut: if cfg!(target_os = "macos") {
                 "Cmd+Shift+Space".to_string()
             } else {
@@ -277,6 +280,7 @@ pub struct ConfigPatch {
     pub dry_run: Option<bool>,
     pub mask_inputs: Option<bool>,
     pub jpeg_quality: Option<u8>,
+    pub wake_auto_mic: Option<bool>,
     pub wake_shortcut: Option<String>,
 }
 
@@ -374,6 +378,9 @@ impl AppConfig {
                 return Err(format!("invalid jpeg_quality {q}; expected 1..=100"));
             }
             self.agent.jpeg_quality = q;
+        }
+        if let Some(auto_mic) = patch.wake_auto_mic {
+            self.agent.wake_auto_mic = auto_mic;
         }
         if let Some(sc) = patch.wake_shortcut
             && !sc.trim().is_empty()

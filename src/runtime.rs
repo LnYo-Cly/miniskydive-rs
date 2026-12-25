@@ -111,19 +111,112 @@ impl SkyDiveRuntime {
         Ok(text)
     }
 
-    /// Spawns live `cpal` microphone capture -> `StreamingVad` -> barge-in + HTTP ASR loop.
+    /// Spawns live `cpal` microphone capture.
+    ///
+    /// - When using a native Realtime WebSocket dialect (`qwen_omni_realtime`, `openai_realtime`,
+    ///   `gemini_live`), streams PCM16 audio + latest screen frames directly into the Realtime WS
+    ///   (zero extra ASR API key required) and executes returned actions line-by-line.
+    /// - When using HTTP VLM (`deepseek`), runs `StreamingVad` -> barge-in -> HTTP ASR -> fast SSE.
     pub async fn spawn_mic_loop(self: &Arc<Self>) -> Result<MicStreamHandle, String> {
-        let vad_cfg = self.cfg.read().await.vad.clone();
+        let cfg_snap = self.cfg.read().await.clone();
+        let vad_cfg = cfg_snap.vad.clone();
         let target_rate = vad_cfg.sample_rate;
+        let is_realtime = matches!(
+            cfg_snap.llm.dialect,
+            LlmDialect::QwenOmniRealtime | LlmDialect::OpenaiRealtime | LlmDialect::GeminiLive
+        );
         let (mic_handle, mut pcm_rx) = start_mic_capture(target_rate)?;
         let rt = Arc::clone(self);
 
         tokio::spawn(async move {
-            let mut vad = StreamingVad::new(vad_cfg);
+            let mut vad = StreamingVad::new(vad_cfg.clone());
+            let mut tick: u32 = 0;
+
+            // Optional native full-duplex Realtime WS bridge for zero-ASR voice interaction.
+            let mut realtime_bridge: Option<RealtimeBridge> = None;
+            if is_realtime {
+                match RealtimeBridge::connect(&cfg_snap.llm).await {
+                    Ok((bridge, mut out_rx)) => {
+                        if let Ok(frame) = rt.capture_fresh_frame().await {
+                            let _ = bridge.send(RealtimeInbound::ScreenJpeg(frame));
+                        }
+                        let rt_out = Arc::clone(&rt);
+                        tokio::spawn(async move {
+                            while let Some(ev) = out_rx.recv().await {
+                                match ev {
+                                    RealtimeOutbound::SpeechStarted => {
+                                        rt_out.stop_current_task("realtime_speech_barge_in").await;
+                                    }
+                                    RealtimeOutbound::Transcript(t) => {
+                                        let _ = rt_out.events.send(EngineEvent::Say {
+                                            text: format!("Heard: {t}"),
+                                        });
+                                    }
+                                    RealtimeOutbound::ActionLine(raw_line, cmd) => {
+                                        let _ = rt_out.events.send(EngineEvent::ActionEmit {
+                                            task_id: "live_voice".to_string(),
+                                            raw_line,
+                                            command: cmd.clone(),
+                                        });
+                                        if let ActionCommand::Say { ref text } = cmd {
+                                            let _ = rt_out
+                                                .events
+                                                .send(EngineEvent::Say { text: text.clone() });
+                                        }
+                                        let frame_size = rt_out
+                                            .latest_frame
+                                            .read()
+                                            .await
+                                            .as_ref()
+                                            .map(|f| (f.width, f.height))
+                                            .unwrap_or((1920, 1080));
+                                        let exec = Arc::clone(&rt_out.executor);
+                                        let cmd_clone = cmd.clone();
+                                        let _ = tokio::task::spawn_blocking(move || {
+                                            exec.execute_sync(&cmd_clone, frame_size)
+                                        })
+                                        .await;
+                                    }
+                                    RealtimeOutbound::Error(msg) => {
+                                        let _ =
+                                            rt_out.events.send(EngineEvent::Error { message: msg });
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        });
+                        realtime_bridge = Some(bridge);
+                    }
+                    Err(err) => {
+                        let _ = rt.events.send(EngineEvent::Error {
+                            message: format!("Realtime voice connect failed: {err}"),
+                        });
+                    }
+                }
+            }
+
             while let Some(chunk) = pcm_rx.recv().await {
                 if rt.paused.load(Ordering::Acquire) {
                     continue;
                 }
+                let dbfs = StreamingVad::rms_dbfs(&chunk);
+                let speaking = dbfs >= vad_cfg.speech_dbfs;
+                tick = tick.wrapping_add(1);
+                if tick.is_multiple_of(3) {
+                    let _ = rt.events.send(EngineEvent::AudioLevel { dbfs, speaking });
+                }
+
+                if let Some(ref bridge) = realtime_bridge {
+                    let pcm_bytes = crate::audio::samples_to_pcm16_bytes(&chunk);
+                    let _ = bridge.send(RealtimeInbound::AudioPcm16(pcm_bytes));
+                    if tick.is_multiple_of(50)
+                        && let Some(frame) = rt.latest_frame.read().await.clone()
+                    {
+                        let _ = bridge.send(RealtimeInbound::ScreenJpeg(frame));
+                    }
+                    continue;
+                }
+
                 for ev in vad.push_samples(&chunk) {
                     match ev {
                         VadEvent::SpeechStart => {
@@ -138,11 +231,17 @@ impl SkyDiveRuntime {
                                     rt_bg.ingest_audio_utterance(&utterance, target_rate).await
                                 {
                                     tracing::warn!("voice utterance error: {err}");
+                                    let _ = rt_bg.events.send(EngineEvent::Error {
+                                        message: format!("ASR error: {err}"),
+                                    });
                                 }
                             });
                         }
                     }
                 }
+            }
+            if let Some(bridge) = realtime_bridge {
+                let _ = bridge.send(RealtimeInbound::Close);
             }
         });
 

@@ -75,6 +75,12 @@
     background: rgba(52,211,153,0.28); color: #a7f3d0;
     animation: micPulse 1.4s ease-out infinite;
   }
+  .wave { display: none; align-items: center; gap: 2px; height: 18px; padding: 0 3px; }
+  .wave.on { display: flex; }
+  .wave i {
+    display: block; width: 3px; height: 5px; border-radius: 2px;
+    background: var(--ok); transition: height 75ms ease-out, background 120ms ease;
+  }
   button.icon { background: transparent; color: var(--muted); padding: 6px 7px; font-size: 13px; line-height: 1; }
   button.icon:hover { background: rgba(255,255,255,0.12); color: var(--text); }
   button.icon.quit:hover { background: rgba(248,113,113,0.28); color: #fecaca; }
@@ -109,8 +115,9 @@
       <span id="dot" class="dot"></span>
       <span data-tauri-drag-region>Skydive</span>
     </div>
-    <input id="prompt" placeholder="Speak or type instruction..." onkeydown="if(event.key==='Enter') runPrompt()" />
-    <button id="micBtn" title="Toggle Microphone" onclick="toggleMic()">Mic</button>
+    <input id="prompt" placeholder="Speak now or type instruction..." onkeydown="if(event.key==='Enter') runPrompt()" />
+    <div id="wave" class="wave" title="Live voice level"><i></i><i></i><i></i><i></i></div>
+    <button id="micBtn" title="Toggle Voice Input" onclick="toggleMic()">Mic</button>
     <button class="danger" title="Stop Current Task (Esc)" onclick="stopTask()">Stop</button>
     <button id="cfgBtn" title="Settings" onclick="toggleSettings()">Cfg</button>
     <button class="primary" onclick="runPrompt()">Go</button>
@@ -150,8 +157,9 @@
     </div>
     <div class="footer">
       <div class="checks">
+        <label class="chk"><input id="wakeAutoMic" type="checkbox" checked /> Auto-mic on wake</label>
         <label class="chk"><input id="dryRun" type="checkbox" /> Dry-run</label>
-        <label class="chk"><input id="maskInputs" type="checkbox" checked /> Mask sensitive inputs</label>
+        <label class="chk"><input id="maskInputs" type="checkbox" checked /> Mask inputs</label>
       </div>
       <div style="display:flex;gap:8px;align-items:center">
         <button onclick="resetPreset()">Reset Preset</button>
@@ -197,6 +205,8 @@ const shell = document.getElementById('shell');
 const statusEl = document.getElementById('status');
 const drawer = document.getElementById('drawer');
 const micBtn = document.getElementById('micBtn');
+const waveEl = document.getElementById('wave');
+const waveBars = Array.from(waveEl.querySelectorAll('i'));
 const promptEl = document.getElementById('prompt');
 const dialectEl = document.getElementById('dialect');
 const modelEl = document.getElementById('model');
@@ -273,9 +283,10 @@ async function loadConfig() {
   urlEl.value = c.llm.base_url || PRESETS[activeDialect].url;
   wakeEl.value = c.agent.wake_shortcut || 'Ctrl+Shift+Space';
   perDialectDraft[activeDialect] = { url: urlEl.value, model: modelEl.value };
+  document.getElementById('wakeAutoMic').checked = c.agent.wake_auto_mic !== false;
   document.getElementById('dryRun').checked = !!c.agent.dry_run;
   document.getElementById('maskInputs').checked = !!c.agent.mask_inputs;
-  micBtn.classList.toggle('mic-on', !!res.mic_active);
+  setMicUi(!!res.mic_active);
   tokenHintEl.textContent = res.has_token ? '(configured)' : '(not set)';
   updateDialectHint(activeDialect);
   requestAnimationFrame(syncWindowSize);
@@ -289,6 +300,7 @@ async function saveConfig() {
     url: urlEl.value.trim(),
     dry_run: document.getElementById('dryRun').checked,
     mask_inputs: document.getElementById('maskInputs').checked,
+    wake_auto_mic: document.getElementById('wakeAutoMic').checked,
     wake_shortcut: wakeEl.value.trim() || undefined,
   };
   const tok = tokenEl.value.trim();
@@ -319,11 +331,30 @@ async function stopTask() {
   statusEl.textContent = 'Stopped';
 }
 
+function setMicUi(active) {
+  micBtn.classList.toggle('mic-on', active);
+  waveEl.classList.toggle('on', active);
+  micBtn.textContent = active ? 'Listening' : 'Mic';
+  promptEl.placeholder = active
+    ? 'Listening... speak now (or type)'
+    : 'Speak or type instruction...';
+}
+
+function renderAudioLevel(dbfs, speaking) {
+  const norm = Math.max(0, Math.min(1, (dbfs + 55) / 45));
+  const weights = [0.65, 1.0, 0.85, 0.55];
+  waveBars.forEach((bar, idx) => {
+    const h = Math.round(4 + norm * 14 * weights[idx]);
+    bar.style.height = h + 'px';
+    bar.style.background = speaking ? '#38bdf8' : '#34d399';
+  });
+}
+
 async function toggleMic() {
   if (!invoke) return;
   try {
     const res = await invoke('toggle_mic');
-    micBtn.classList.toggle('mic-on', !!res.mic_active);
+    setMicUi(!!res.mic_active);
   } catch (e) {
     statusEl.textContent = String(e);
   }
@@ -342,6 +373,10 @@ async function quitApp() {
 }
 
 if (listen) {
+  listen('skydive-mic-state', ({ payload }) => {
+    setMicUi(!!payload);
+  });
+
   listen('skydive-wake', () => {
     shell.classList.remove('waking');
     void shell.offsetWidth;
@@ -352,6 +387,10 @@ if (listen) {
 
   listen('skydive-event', ({ payload }) => {
     if (!payload) return;
+    if (payload.type === 'audio.level') {
+      renderAudioLevel(payload.dbfs, !!payload.speaking);
+      return;
+    }
     if (payload.type === 'say') {
       showToast(payload.text);
     } else if (payload.type === 'action.emit' && payload.raw_line) {
