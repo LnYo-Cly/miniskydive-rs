@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
@@ -38,6 +38,8 @@ pub fn decode_media_frame(raw: &[u8]) -> Option<(u8, f64, u32, &[u8])> {
 /// Builds the Axum router with all MiniSkydive-compatible HTTP & WebSocket endpoints.
 pub fn build_router(runtime: Arc<SkyDiveRuntime>) -> Router {
     Router::new()
+        .route("/", get(|| async { Redirect::temporary("/console") }))
+        .route("/console", get(console_page))
         .route("/health", get(health))
         .route("/v1/config", get(get_config).post(update_config))
         .route("/v1/context", get(get_context))
@@ -62,6 +64,13 @@ async fn check_security(headers: &HeaderMap, rt: &SkyDiveRuntime) -> Result<(), 
             .into_response());
     }
     Ok(())
+}
+
+async fn console_page(headers: HeaderMap, State(rt): State<Arc<SkyDiveRuntime>>) -> Response {
+    if let Err(resp) = check_security(&headers, &rt).await {
+        return resp;
+    }
+    Html(crate::api::console::CONSOLE_HTML).into_response()
 }
 
 async fn health(headers: HeaderMap, State(rt): State<Arc<SkyDiveRuntime>>) -> Response {

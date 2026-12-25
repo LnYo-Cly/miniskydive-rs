@@ -2,5 +2,7 @@
 /runs
 .env
 .env.local
+desktop-app/src-tauri/target/
+desktop-app/src-tauri/gen/
 benchmarks/skydive-arena-upstream/
 benchmarks/results/
