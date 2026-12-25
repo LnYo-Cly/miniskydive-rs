@@ -11,7 +11,7 @@ allowed_hosts = []
 # "deepseek" (OpenAI-compatible HTTP SSE VLM) | "openai_realtime" | "gemini_live"
 dialect = "deepseek"
 base_url = "https://api.openai.com/v1"
-model = "gpt-4o-mini"
+model = "deepseek-v4.1-flash"
 api_key_env = "SKYDIVE_API_TOKEN"
 timeout_s = 60.0
 action_max_tokens = 768

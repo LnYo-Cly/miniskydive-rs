@@ -15,39 +15,73 @@
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     overflow: hidden; width: 100%; height: 100%;
   }
+  @keyframes popIn {
+    0% { opacity: 0; transform: translateY(-6px) scale(0.975); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes pulseGlow {
+    0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(56,189,248,0.7); }
+    50% { transform: scale(1.25); box-shadow: 0 0 12px 3px rgba(56,189,248,0.45); }
+  }
+  @keyframes micPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(52,211,153,0.6); }
+    50% { box-shadow: 0 0 0 6px rgba(52,211,153,0.0); }
+  }
+  @keyframes shimmer {
+    0% { background-position: -200% 0; }
+    100% { background-position: 200% 0; }
+  }
   .shell {
-    width: 100%; padding: 8px 12px; border-radius: 14px;
+    position: relative; width: 100%; padding: 8px 12px; border-radius: 14px;
     background: var(--glass); border: 1px solid var(--border);
     display: flex; flex-direction: column; gap: 10px;
+    animation: popIn 200ms cubic-bezier(0.16, 1, 0.3, 1);
+    overflow: hidden;
   }
+  .shell.waking { animation: popIn 220ms cubic-bezier(0.16, 1, 0.3, 1); }
+  .progress {
+    position: absolute; top: 0; left: 0; right: 0; height: 2px; opacity: 0;
+    background: linear-gradient(90deg, transparent, #38bdf8, #34d399, transparent);
+    background-size: 200% 100%; transition: opacity 200ms ease;
+  }
+  .shell.busy .progress { opacity: 1; animation: shimmer 1.4s linear infinite; }
   .bar { display: flex; align-items: center; gap: 6px; height: 36px; }
   .drag {
     display: flex; align-items: center; gap: 6px; cursor: grab; padding-right: 4px;
     font-weight: 700; font-size: 13px; white-space: nowrap;
   }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
-  .dot.busy { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+  .dot {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex-shrink: 0;
+    transition: background 200ms ease;
+  }
+  .shell.busy .dot { background: var(--accent); animation: pulseGlow 1.2s ease-in-out infinite; }
   input, select {
     background: rgba(7, 10, 18, 0.88); color: var(--text); border: 1px solid var(--border);
     border-radius: 8px; padding: 6px 9px; font-size: 12px; outline: none; user-select: text;
-    width: 100%;
+    width: 100%; transition: border-color 160ms ease, box-shadow 160ms ease;
   }
-  input:focus, select:focus { border-color: var(--accent); }
+  input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(56,189,248,0.18); }
   #prompt { flex: 1; min-width: 120px; }
   button {
     border: 0; border-radius: 8px; padding: 6px 9px; font-size: 12px; font-weight: 600;
     cursor: pointer; background: rgba(255,255,255,0.10); color: var(--text);
-    white-space: nowrap; flex-shrink: 0; transition: background .15s;
+    white-space: nowrap; flex-shrink: 0; transition: background 140ms ease, transform 90ms ease;
   }
   button:hover { background: rgba(255,255,255,0.18); }
+  button:active { transform: scale(0.95); }
   button.primary { background: var(--accent); color: #04131f; }
   button.danger { background: rgba(248,113,113,0.22); color: #fecaca; }
-  button.mic-on { background: rgba(52,211,153,0.25); color: #a7f3d0; }
-  button.quit { background: transparent; color: var(--muted); padding: 6px 7px; font-size: 14px; line-height: 1; }
-  button.quit:hover { background: rgba(248,113,113,0.28); color: #fecaca; }
+  button.mic-on {
+    background: rgba(52,211,153,0.28); color: #a7f3d0;
+    animation: micPulse 1.4s ease-out infinite;
+  }
+  button.icon { background: transparent; color: var(--muted); padding: 6px 7px; font-size: 13px; line-height: 1; }
+  button.icon:hover { background: rgba(255,255,255,0.12); color: var(--text); }
+  button.icon.quit:hover { background: rgba(248,113,113,0.28); color: #fecaca; }
   .drawer {
     display: none; flex-direction: column; gap: 10px; padding-top: 10px;
     border-top: 1px solid var(--border); font-size: 12px;
+    animation: popIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .drawer.open { display: flex; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
@@ -62,12 +96,14 @@
     display: none; padding: 6px 10px; border-radius: 8px; font-size: 12px;
     background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.28);
     color: #e0f2fe; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    animation: popIn 160ms ease-out;
   }
   .toast.show { display: block; }
 </style>
 </head>
 <body>
 <div id="shell" class="shell">
+  <div class="progress"></div>
   <div class="bar">
     <div class="drag" data-tauri-drag-region title="Drag to move">
       <span id="dot" class="dot"></span>
@@ -76,16 +112,17 @@
     <input id="prompt" placeholder="Speak or type instruction..." onkeydown="if(event.key==='Enter') runPrompt()" />
     <button id="micBtn" title="Toggle Microphone" onclick="toggleMic()">Mic</button>
     <button class="danger" title="Stop Current Task (Esc)" onclick="stopTask()">Stop</button>
-    <button id="cfgBtn" title="Model & Protocol Settings" onclick="toggleSettings()">Cfg</button>
+    <button id="cfgBtn" title="Settings" onclick="toggleSettings()">Cfg</button>
     <button class="primary" onclick="runPrompt()">Go</button>
-    <button class="quit" title="Quit MiniSkydive-rs" onclick="quitApp()">&#10005;</button>
+    <button class="icon" title="Hide to System Tray" onclick="hideBar()">&#8211;</button>
+    <button class="icon quit" title="Quit MiniSkydive-rs" onclick="quitApp()">&#10005;</button>
   </div>
   <div id="toast" class="toast"></div>
   <div id="drawer" class="drawer">
     <div class="grid">
       <label>Protocol Dialect
         <select id="dialect" onchange="onDialectChange()">
-          <option value="deepseek">HTTP SSE VLM (OpenAI / DeepSeek)</option>
+          <option value="deepseek">HTTP SSE VLM (DeepSeek / OpenAI)</option>
           <option value="qwen_omni_realtime">Qwen-Omni-Realtime (Alibaba Bailian)</option>
           <option value="openai_realtime">OpenAI Realtime WebSocket</option>
           <option value="gemini_live">Google Gemini Live WebSocket</option>
@@ -103,7 +140,14 @@
         <input id="token" type="password" placeholder="Leave blank to keep saved key" />
       </label>
     </div>
-    <div id="dialectHint" class="hint"></div>
+    <div class="grid">
+      <label>Global Wake Shortcut (press to show/hide)
+        <input id="wakeShortcut" placeholder="Ctrl+Shift+Space" />
+      </label>
+      <label style="justify-content:flex-end">
+        <span id="dialectHint" class="hint"></span>
+      </label>
+    </div>
     <div class="footer">
       <div class="checks">
         <label class="chk"><input id="dryRun" type="checkbox" /> Dry-run</label>
@@ -114,7 +158,7 @@
         <button class="primary" onclick="saveConfig()">Save &amp; Apply</button>
       </div>
     </div>
-    <div id="status" class="status">Ready · Console: http://127.0.0.1:8790/console</div>
+    <div id="status" class="status">Ready · Tray enabled · Console: http://127.0.0.1:8790/console</div>
   </div>
 </div>
 <script>
@@ -127,50 +171,64 @@ const PRESETS = {
   deepseek: {
     url: 'https://api.openai.com/v1',
     model: 'deepseek-v4.1-flash',
-    hint: 'HTTP SSE VLM: uses /v1/chat/completions streaming + post-action JSON reflection.'
+    hint: 'HTTP SSE VLM: /v1/chat/completions streaming + post-action JSON reflection.'
   },
   qwen_omni_realtime: {
     url: 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime',
     model: 'Qwen3.8-Omni-Flash-Realtime',
-    hint: 'Bailian Qwen-Omni-Realtime: uses DASHSCOPE_API_KEY + full-duplex WS audio/video frames.'
+    hint: 'Bailian Qwen-Omni-Realtime: DASHSCOPE_API_KEY + full-duplex WS audio/video.'
   },
   openai_realtime: {
     url: 'wss://api.openai.com/v1/realtime',
-    model: 'gpt-4o-realtime-preview',
-    hint: 'OpenAI Realtime: uses OPENAI_API_KEY + full-duplex WS 24kHz PCM16 & screen frames.'
+    model: 'gpt-realtime',
+    hint: 'OpenAI Realtime: OPENAI_API_KEY + full-duplex WS 24kHz PCM16 & screen frames.'
   },
   gemini_live: {
     url: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
-    model: 'gemini-2.0-flash-live-001',
-    hint: 'Google Gemini Live: uses Gemini API key + BidiGenerateContent full-duplex WS.'
+    model: 'gemini-2.5-flash-native-audio-preview',
+    hint: 'Google Gemini Live: Gemini API key + BidiGenerateContent full-duplex WS.'
   }
 };
 
-// Remember per-dialect edits in the drawer so switching protocols never mixes URLs/models.
 const perDialectDraft = {};
 let activeDialect = 'deepseek';
 
 const shell = document.getElementById('shell');
-const dot = document.getElementById('dot');
 const statusEl = document.getElementById('status');
 const drawer = document.getElementById('drawer');
 const micBtn = document.getElementById('micBtn');
+const promptEl = document.getElementById('prompt');
 const dialectEl = document.getElementById('dialect');
 const modelEl = document.getElementById('model');
 const urlEl = document.getElementById('baseUrl');
 const tokenEl = document.getElementById('token');
+const wakeEl = document.getElementById('wakeShortcut');
 const tokenHintEl = document.getElementById('tokenHint');
 const dialectHintEl = document.getElementById('dialectHint');
+const toastEl = document.getElementById('toast');
 let settingsOpen = false;
+let toastTimer = null;
 
 async function syncWindowSize() {
   try {
     if (!getCurrentWindow || !LogicalSize) return;
     const h = Math.ceil(shell.getBoundingClientRect().height);
     if (h > 30) {
-      await getCurrentWindow().setSize(new LogicalSize(560, h));
+      await getCurrentWindow().setSize(new LogicalSize(580, h));
     }
   } catch {}
+}
+
+function showToast(text, ms = 4200) {
+  if (!text) return;
+  toastEl.textContent = text;
+  toastEl.classList.add('show');
+  requestAnimationFrame(syncWindowSize);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastEl.classList.remove('show');
+    requestAnimationFrame(syncWindowSize);
+  }, ms);
 }
 
 function updateDialectHint(d) {
@@ -178,7 +236,6 @@ function updateDialectHint(d) {
 }
 
 function onDialectChange() {
-  // Save previous dialect's inputs before switching.
   perDialectDraft[activeDialect] = { url: urlEl.value.trim(), model: modelEl.value.trim() };
   const next = dialectEl.value;
   activeDialect = next;
@@ -197,7 +254,7 @@ function resetPreset() {
   urlEl.value = p.url;
   modelEl.value = p.model;
   perDialectDraft[dialectEl.value] = { url: p.url, model: p.model };
-  statusEl.textContent = 'Preset restored — click Save & Apply to activate';
+  statusEl.textContent = 'Preset restored — click Save & Apply';
 }
 
 async function toggleSettings() {
@@ -214,6 +271,7 @@ async function loadConfig() {
   dialectEl.value = activeDialect;
   modelEl.value = c.llm.model || PRESETS[activeDialect].model;
   urlEl.value = c.llm.base_url || PRESETS[activeDialect].url;
+  wakeEl.value = c.agent.wake_shortcut || 'Ctrl+Shift+Space';
   perDialectDraft[activeDialect] = { url: urlEl.value, model: modelEl.value };
   document.getElementById('dryRun').checked = !!c.agent.dry_run;
   document.getElementById('maskInputs').checked = !!c.agent.mask_inputs;
@@ -231,6 +289,7 @@ async function saveConfig() {
     url: urlEl.value.trim(),
     dry_run: document.getElementById('dryRun').checked,
     mask_inputs: document.getElementById('maskInputs').checked,
+    wake_shortcut: wakeEl.value.trim() || undefined,
   };
   const tok = tokenEl.value.trim();
   if (tok) patch.token = tok;
@@ -239,25 +298,24 @@ async function saveConfig() {
     perDialectDraft[patch.dialect] = { url: patch.url, model: patch.model };
     tokenEl.value = '';
     tokenHintEl.textContent = res.has_token ? '(configured)' : '(not set)';
-    statusEl.textContent = 'Saved & applied (' + patch.dialect + ' · ' + patch.model + ')';
+    statusEl.textContent = 'Saved (' + patch.dialect + ' · ' + patch.model + ' · ' + (patch.wake_shortcut || '') + ')';
   } catch (e) {
     statusEl.textContent = 'Error: ' + String(e);
   }
 }
 
 async function runPrompt() {
-  const input = document.getElementById('prompt');
-  const text = input.value.trim();
+  const text = promptEl.value.trim();
   if (!text || !invoke) return;
-  input.value = '';
-  dot.classList.add('busy');
+  promptEl.value = '';
+  shell.classList.add('busy');
   await invoke('send_instruction', { text });
 }
 
 async function stopTask() {
   if (!invoke) return;
   await invoke('stop_task');
-  dot.classList.remove('busy');
+  shell.classList.remove('busy');
   statusEl.textContent = 'Stopped';
 }
 
@@ -271,6 +329,10 @@ async function toggleMic() {
   }
 }
 
+async function hideBar() {
+  if (invoke) await invoke('hide_bar');
+}
+
 async function quitApp() {
   if (invoke) {
     await invoke('quit_app');
@@ -279,21 +341,15 @@ async function quitApp() {
   }
 }
 
-const toastEl = document.getElementById('toast');
-let toastTimer = null;
-function showToast(text, ms = 4200) {
-  if (!text) return;
-  toastEl.textContent = text;
-  toastEl.classList.add('show');
-  requestAnimationFrame(syncWindowSize);
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toastEl.classList.remove('show');
-    requestAnimationFrame(syncWindowSize);
-  }, ms);
-}
-
 if (listen) {
+  listen('skydive-wake', () => {
+    shell.classList.remove('waking');
+    void shell.offsetWidth;
+    shell.classList.add('waking');
+    promptEl.focus();
+    promptEl.select();
+  });
+
   listen('skydive-event', ({ payload }) => {
     if (!payload) return;
     if (payload.type === 'say') {
@@ -301,10 +357,10 @@ if (listen) {
     } else if (payload.type === 'action.emit' && payload.raw_line) {
       showToast('Action: ' + payload.raw_line, 2500);
     } else if (payload.type === 'task.started') {
-      dot.classList.add('busy');
+      shell.classList.add('busy');
       statusEl.textContent = 'Running: ' + payload.instruction;
     } else if (payload.type === 'task.completed' || payload.type === 'task.stopped' || payload.type === 'error') {
-      dot.classList.remove('busy');
+      shell.classList.remove('busy');
       const msg = payload.summary || payload.reason || payload.message || 'Ready';
       statusEl.textContent = msg;
       showToast(msg, 3500);

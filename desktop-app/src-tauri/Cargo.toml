@@ -1,9 +1,9 @@
 [package]
 name = "miniskydive-desktop"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.89"
-description = "Native cross-platform desktop companion shell for MiniSkydive-rs (Floating Bar + Transparent Overlay)."
+description = "Native cross-platform desktop companion shell for MiniSkydive-rs (Floating Bar + Tray + Global Hotkey)."
 license = "Apache-2.0"
 
 [build-dependencies]
@@ -14,7 +14,8 @@ axum = "0.8"
 miniskydive-rs = { path = "../.." }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2"
 tokio = { version = "1", features = ["full"] }
 toml = "0.8"
 tracing = "0.1"

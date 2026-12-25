@@ -91,7 +91,7 @@ impl Default for LlmConfig {
         Self {
             dialect: LlmDialect::Deepseek,
             base_url: "https://api.openai.com/v1".to_string(),
-            model: "gpt-4o-mini".to_string(),
+            model: "deepseek-v4.1-flash".to_string(),
             api_key_env: "SKYDIVE_API_TOKEN".to_string(),
             api_token_override: None,
             timeout_s: 60.0,
@@ -238,6 +238,8 @@ pub struct AgentConfig {
     pub jpeg_quality: u8,
     pub esc_monitor: bool,
     pub mic_enabled: bool,
+    /// Global keyboard shortcut toggling the desktop Floating Bar (e.g. `Ctrl+Shift+Space`).
+    pub wake_shortcut: String,
 }
 
 impl Default for AgentConfig {
@@ -255,6 +257,11 @@ impl Default for AgentConfig {
             jpeg_quality: 65,
             esc_monitor: true,
             mic_enabled: false,
+            wake_shortcut: if cfg!(target_os = "macos") {
+                "Cmd+Shift+Space".to_string()
+            } else {
+                "Ctrl+Shift+Space".to_string()
+            },
         }
     }
 }
@@ -270,6 +277,7 @@ pub struct ConfigPatch {
     pub dry_run: Option<bool>,
     pub mask_inputs: Option<bool>,
     pub jpeg_quality: Option<u8>,
+    pub wake_shortcut: Option<String>,
 }
 
 impl AppConfig {
@@ -366,6 +374,11 @@ impl AppConfig {
                 return Err(format!("invalid jpeg_quality {q}; expected 1..=100"));
             }
             self.agent.jpeg_quality = q;
+        }
+        if let Some(sc) = patch.wake_shortcut
+            && !sc.trim().is_empty()
+        {
+            self.agent.wake_shortcut = sc.trim().to_string();
         }
         Ok(())
     }
