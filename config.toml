@@ -1,0 +1,39 @@
+# MiniSkydive-rs configuration
+# Compatible with OpenAI-style HTTP Vision LLMs, OpenAI Realtime WS, and Google Gemini Live WS.
+
+[server]
+host = "127.0.0.1"
+port = 8790
+allowed_origins = []
+allowed_hosts = []
+
+[llm]
+# "deepseek" (OpenAI-compatible HTTP SSE VLM) | "openai_realtime" | "gemini_live"
+dialect = "deepseek"
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o-mini"
+api_key_env = "SKYDIVE_API_TOKEN"
+timeout_s = 60.0
+action_max_tokens = 768
+reflect_max_tokens = 2048
+reflect_reasoning_effort = "low"
+
+[context]
+max_tokens = 32768
+reserve_output_tokens = 2048
+evict_high_ratio = 0.90
+evict_target_ratio = 0.50
+image_token_estimate = 900
+runs_dir = "runs"
+
+[agent]
+max_steps_per_task = 24
+fast_burst_max_steps = 8
+reflect_mode = "always"
+dry_run = false
+mask_inputs = true
+post_action_settle_ms = 150
+proactive_screen_watch = true
+watch_interval_ms = 600
+watch_min_change_ratio = 0.02
+jpeg_quality = 65
