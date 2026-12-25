@@ -6,90 +6,108 @@
 <title>MiniSkydive-rs</title>
 <style>
   :root {
-    --glass: rgba(15, 20, 32, 0.86); --border: rgba(255, 255, 255, 0.14);
+    --glass: rgba(15, 20, 32, 0.94); --border: rgba(255, 255, 255, 0.14);
     --text: #eef4ff; --muted: #94a3b8; --accent: #38bdf8; --ok: #34d399; --danger: #f87171;
   }
   * { box-sizing: border-box; user-select: none; }
   html, body {
-    margin: 0; padding: 0; background: transparent; color: var(--text);
+    margin: 0; padding: 0; background: transparent !important; color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    overflow: hidden;
+    overflow: hidden; width: 100%; height: 100%;
   }
   .shell {
-    margin: 6px; padding: 10px 14px; border-radius: 18px;
+    width: 100%; padding: 8px 12px; border-radius: 14px;
     background: var(--glass); border: 1px solid var(--border);
-    backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
-    box-shadow: 0 12px 32px rgba(0,0,0,0.45);
     display: flex; flex-direction: column; gap: 10px;
   }
-  .bar { display: flex; align-items: center; gap: 8px; }
+  .bar { display: flex; align-items: center; gap: 6px; height: 36px; }
   .drag {
-    display: flex; align-items: center; gap: 7px; cursor: grab; padding-right: 4px;
+    display: flex; align-items: center; gap: 6px; cursor: grab; padding-right: 4px;
     font-weight: 700; font-size: 13px; white-space: nowrap;
   }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
-  .dot.busy { background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
+  .dot.busy { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
   input, select {
-    background: rgba(7, 10, 18, 0.78); color: var(--text); border: 1px solid var(--border);
-    border-radius: 10px; padding: 7px 10px; font-size: 13px; outline: none; user-select: text;
+    background: rgba(7, 10, 18, 0.88); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 9px; font-size: 12px; outline: none; user-select: text;
+    width: 100%;
   }
   input:focus, select:focus { border-color: var(--accent); }
-  #prompt { flex: 1; min-width: 140px; }
+  #prompt { flex: 1; min-width: 120px; }
   button {
-    border: 0; border-radius: 10px; padding: 7px 10px; font-size: 12px; font-weight: 600;
-    cursor: pointer; background: rgba(255,255,255,0.09); color: var(--text);
-    transition: background .15s, transform .1s;
+    border: 0; border-radius: 8px; padding: 6px 9px; font-size: 12px; font-weight: 600;
+    cursor: pointer; background: rgba(255,255,255,0.10); color: var(--text);
+    white-space: nowrap; flex-shrink: 0; transition: background .15s;
   }
-  button:hover { background: rgba(255,255,255,0.16); }
+  button:hover { background: rgba(255,255,255,0.18); }
   button.primary { background: var(--accent); color: #04131f; }
   button.danger { background: rgba(248,113,113,0.22); color: #fecaca; }
   button.mic-on { background: rgba(52,211,153,0.25); color: #a7f3d0; }
+  button.quit { background: transparent; color: var(--muted); padding: 6px 7px; font-size: 14px; line-height: 1; }
+  button.quit:hover { background: rgba(248,113,113,0.28); color: #fecaca; }
   .drawer {
-    display: none; flex-direction: column; gap: 8px; padding-top: 8px;
+    display: none; flex-direction: column; gap: 10px; padding-top: 10px;
     border-top: 1px solid var(--border); font-size: 12px;
   }
   .drawer.open { display: flex; }
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
-  .row { display: flex; align-items: center; gap: 10px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 11px; }
+  .hint { font-size: 11px; color: #7dd3fc; opacity: 0.9; }
+  .footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .checks { display: flex; align-items: center; gap: 14px; }
+  .chk { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 12px; cursor: pointer; flex-direction: row; }
+  .chk input { width: auto; margin: 0; }
   .status { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>
 </head>
 <body>
-<div class="shell">
+<div id="shell" class="shell">
   <div class="bar">
-    <div class="drag" data-tauri-drag-region>
+    <div class="drag" data-tauri-drag-region title="Drag to move">
       <span id="dot" class="dot"></span>
       <span data-tauri-drag-region>Skydive</span>
     </div>
     <input id="prompt" placeholder="Speak or type instruction..." onkeydown="if(event.key==='Enter') runPrompt()" />
     <button id="micBtn" title="Toggle Microphone" onclick="toggleMic()">Mic</button>
-    <button class="danger" title="Emergency Stop (Esc)" onclick="stopTask()">Stop</button>
-    <button title="Settings" onclick="toggleSettings()">Cfg</button>
+    <button class="danger" title="Stop Current Task (Esc)" onclick="stopTask()">Stop</button>
+    <button id="cfgBtn" title="Model & Protocol Settings" onclick="toggleSettings()">Cfg</button>
     <button class="primary" onclick="runPrompt()">Go</button>
+    <button class="quit" title="Quit MiniSkydive-rs" onclick="quitApp()">&#10005;</button>
   </div>
   <div id="drawer" class="drawer">
     <div class="grid">
       <label>Protocol Dialect
-        <select id="dialect">
-          <option value="deepseek">HTTP SSE VLM (deepseek / OpenAI)</option>
-          <option value="qwen_omni_realtime">Qwen-Omni-Realtime (Bailian)</option>
-          <option value="openai_realtime">OpenAI Realtime WS</option>
-          <option value="gemini_live">Google Gemini Live WS</option>
+        <select id="dialect" onchange="onDialectChange()">
+          <option value="deepseek">HTTP SSE VLM (OpenAI / DeepSeek)</option>
+          <option value="qwen_omni_realtime">Qwen-Omni-Realtime (Alibaba Bailian)</option>
+          <option value="openai_realtime">OpenAI Realtime WebSocket</option>
+          <option value="gemini_live">Google Gemini Live WebSocket</option>
         </select>
       </label>
-      <label>Model<input id="model" placeholder="deepseek-v4.1-flash" /></label>
+      <label>Model Name
+        <input id="model" placeholder="deepseek-v4.1-flash" />
+      </label>
     </div>
     <div class="grid">
-      <label>Base URL / WS URL<input id="baseUrl" placeholder="https://api.openai.com/v1" /></label>
-      <label>API Token (optional update)<input id="token" type="password" placeholder="sk-..." /></label>
+      <label>Endpoint (HTTP Base URL or WS URL)
+        <input id="baseUrl" placeholder="https://api.openai.com/v1" />
+      </label>
+      <label>API Token <span id="tokenHint" style="color:#34d399"></span>
+        <input id="token" type="password" placeholder="Leave blank to keep saved key" />
+      </label>
     </div>
-    <div class="row">
-      <label style="flex-direction:row;align-items:center;gap:6px"><input id="dryRun" type="checkbox" /> Dry-run</label>
-      <label style="flex-direction:row;align-items:center;gap:6px"><input id="maskInputs" type="checkbox" checked /> Mask inputs</label>
-      <button class="primary" onclick="saveConfig()">Save &amp; Apply</button>
-      <span id="status" class="status">Ready · Web console at http://127.0.0.1:8790/console</span>
+    <div id="dialectHint" class="hint"></div>
+    <div class="footer">
+      <div class="checks">
+        <label class="chk"><input id="dryRun" type="checkbox" /> Dry-run</label>
+        <label class="chk"><input id="maskInputs" type="checkbox" checked /> Mask sensitive inputs</label>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button onclick="resetPreset()">Reset Preset</button>
+        <button class="primary" onclick="saveConfig()">Save &amp; Apply</button>
+      </div>
     </div>
+    <div id="status" class="status">Ready · Console: http://127.0.0.1:8790/console</div>
   </div>
 </div>
 <script>
@@ -98,52 +116,126 @@ const listen = window.__TAURI__?.event?.listen;
 const getCurrentWindow = window.__TAURI__?.window?.getCurrentWindow;
 const LogicalSize = window.__TAURI__?.dpi?.LogicalSize;
 
+const PRESETS = {
+  deepseek: {
+    url: 'https://api.openai.com/v1',
+    model: 'deepseek-v4.1-flash',
+    hint: 'HTTP SSE VLM: uses /v1/chat/completions streaming + post-action JSON reflection.'
+  },
+  qwen_omni_realtime: {
+    url: 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime',
+    model: 'Qwen3.8-Omni-Flash-Realtime',
+    hint: 'Bailian Qwen-Omni-Realtime: uses DASHSCOPE_API_KEY + full-duplex WS audio/video frames.'
+  },
+  openai_realtime: {
+    url: 'wss://api.openai.com/v1/realtime',
+    model: 'gpt-4o-realtime-preview',
+    hint: 'OpenAI Realtime: uses OPENAI_API_KEY + full-duplex WS 24kHz PCM16 & screen frames.'
+  },
+  gemini_live: {
+    url: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
+    model: 'gemini-2.0-flash-live-001',
+    hint: 'Google Gemini Live: uses Gemini API key + BidiGenerateContent full-duplex WS.'
+  }
+};
+
+// Remember per-dialect edits in the drawer so switching protocols never mixes URLs/models.
+const perDialectDraft = {};
+let activeDialect = 'deepseek';
+
+const shell = document.getElementById('shell');
 const dot = document.getElementById('dot');
 const statusEl = document.getElementById('status');
 const drawer = document.getElementById('drawer');
 const micBtn = document.getElementById('micBtn');
+const dialectEl = document.getElementById('dialect');
+const modelEl = document.getElementById('model');
+const urlEl = document.getElementById('baseUrl');
+const tokenEl = document.getElementById('token');
+const tokenHintEl = document.getElementById('tokenHint');
+const dialectHintEl = document.getElementById('dialectHint');
 let settingsOpen = false;
 
-async function resizeWindow(height) {
+async function syncWindowSize() {
   try {
-    if (getCurrentWindow && LogicalSize) {
-      await getCurrentWindow().setSize(new LogicalSize(560, height));
+    if (!getCurrentWindow || !LogicalSize) return;
+    const h = Math.ceil(shell.getBoundingClientRect().height);
+    if (h > 30) {
+      await getCurrentWindow().setSize(new LogicalSize(560, h));
     }
   } catch {}
+}
+
+function updateDialectHint(d) {
+  dialectHintEl.textContent = PRESETS[d]?.hint || '';
+}
+
+function onDialectChange() {
+  // Save previous dialect's inputs before switching.
+  perDialectDraft[activeDialect] = { url: urlEl.value.trim(), model: modelEl.value.trim() };
+  const next = dialectEl.value;
+  activeDialect = next;
+  const saved = perDialectDraft[next] || PRESETS[next];
+  if (saved) {
+    urlEl.value = saved.url;
+    modelEl.value = saved.model;
+  }
+  updateDialectHint(next);
+  requestAnimationFrame(syncWindowSize);
+}
+
+function resetPreset() {
+  const p = PRESETS[dialectEl.value];
+  if (!p) return;
+  urlEl.value = p.url;
+  modelEl.value = p.model;
+  perDialectDraft[dialectEl.value] = { url: p.url, model: p.model };
+  statusEl.textContent = 'Preset restored — click Save & Apply to activate';
 }
 
 async function toggleSettings() {
   settingsOpen = !settingsOpen;
   drawer.classList.toggle('open', settingsOpen);
-  await resizeWindow(settingsOpen ? 265 : 84);
+  requestAnimationFrame(syncWindowSize);
 }
 
 async function loadConfig() {
   if (!invoke) return;
   const res = await invoke('get_config');
   const c = res.config;
-  document.getElementById('dialect').value = c.llm.dialect;
-  document.getElementById('model').value = c.llm.model;
-  document.getElementById('baseUrl').value = c.llm.base_url;
+  activeDialect = c.llm.dialect || 'deepseek';
+  dialectEl.value = activeDialect;
+  modelEl.value = c.llm.model || PRESETS[activeDialect].model;
+  urlEl.value = c.llm.base_url || PRESETS[activeDialect].url;
+  perDialectDraft[activeDialect] = { url: urlEl.value, model: modelEl.value };
   document.getElementById('dryRun').checked = !!c.agent.dry_run;
   document.getElementById('maskInputs').checked = !!c.agent.mask_inputs;
   micBtn.classList.toggle('mic-on', !!res.mic_active);
+  tokenHintEl.textContent = res.has_token ? '(configured)' : '(not set)';
+  updateDialectHint(activeDialect);
+  requestAnimationFrame(syncWindowSize);
 }
 
 async function saveConfig() {
   if (!invoke) return;
   const patch = {
-    dialect: document.getElementById('dialect').value,
-    model: document.getElementById('model').value.trim(),
-    url: document.getElementById('baseUrl').value.trim(),
+    dialect: dialectEl.value,
+    model: modelEl.value.trim(),
+    url: urlEl.value.trim(),
     dry_run: document.getElementById('dryRun').checked,
     mask_inputs: document.getElementById('maskInputs').checked,
   };
-  const tok = document.getElementById('token').value.trim();
+  const tok = tokenEl.value.trim();
   if (tok) patch.token = tok;
-  await invoke('update_config', { patch });
-  document.getElementById('token').value = '';
-  statusEl.textContent = 'Applied live';
+  try {
+    const res = await invoke('update_config', { patch });
+    perDialectDraft[patch.dialect] = { url: patch.url, model: patch.model };
+    tokenEl.value = '';
+    tokenHintEl.textContent = res.has_token ? '(configured)' : '(not set)';
+    statusEl.textContent = 'Saved & applied (' + patch.dialect + ' · ' + patch.model + ')';
+  } catch (e) {
+    statusEl.textContent = 'Error: ' + String(e);
+  }
 }
 
 async function runPrompt() {
@@ -159,6 +251,7 @@ async function stopTask() {
   if (!invoke) return;
   await invoke('stop_task');
   dot.classList.remove('busy');
+  statusEl.textContent = 'Stopped';
 }
 
 async function toggleMic() {
@@ -168,6 +261,14 @@ async function toggleMic() {
     micBtn.classList.toggle('mic-on', !!res.mic_active);
   } catch (e) {
     statusEl.textContent = String(e);
+  }
+}
+
+async function quitApp() {
+  if (invoke) {
+    await invoke('quit_app');
+  } else if (getCurrentWindow) {
+    await getCurrentWindow().close();
   }
 }
 

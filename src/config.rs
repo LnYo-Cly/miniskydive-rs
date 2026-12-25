@@ -305,7 +305,12 @@ impl AppConfig {
         {
             cfg.llm.dialect = parsed;
         }
-        if let Some(url) = get_val("SKYDIVE_API_BASE_URL").or_else(|| get_val("OPENAI_BASE_URL")) {
+        if let Some(url) = get_val("SKYDIVE_API_BASE_URL") {
+            cfg.llm.base_url = url;
+        } else if cfg.llm.dialect == LlmDialect::Deepseek
+            && cfg.llm.base_url == "https://api.openai.com/v1"
+            && let Some(url) = get_val("OPENAI_BASE_URL")
+        {
             cfg.llm.base_url = url;
         }
         if let Some(model) = get_val("SKYDIVE_MODEL") {
