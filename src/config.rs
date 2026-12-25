@@ -249,7 +249,7 @@ impl Default for AgentConfig {
         Self {
             max_steps_per_task: 24,
             fast_burst_max_steps: 8,
-            reflect_mode: "always".to_string(),
+            reflect_mode: "smart".to_string(),
             dry_run: false,
             mask_inputs: true,
             post_action_settle_ms: 150,

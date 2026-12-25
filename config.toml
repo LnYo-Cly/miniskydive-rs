@@ -46,7 +46,7 @@ language = ""
 [agent]
 max_steps_per_task = 24
 fast_burst_max_steps = 8
-reflect_mode = "always"
+reflect_mode = "smart"
 dry_run = false
 mask_inputs = true
 post_action_settle_ms = 150

@@ -85,12 +85,15 @@ impl DoAnythingExecutor {
         let rgba = h
             .capture_frame_rgba()
             .map_err(|e| format!("capture_frame_rgba failed: {e:?}"))?;
-        let jpeg = rgba.encode_jpeg(quality)?;
+        let orig_w = rgba.width;
+        let orig_h = rgba.height;
+        let scaled = downscale_frame_max_edge(&rgba, 1024)?;
+        let jpeg = scaled.encode_jpeg(quality)?;
         let seq = self.frame_seq.fetch_add(1, Ordering::Relaxed);
         let frame = ScreenFrame {
             seq,
-            width: rgba.width,
-            height: rgba.height,
+            width: orig_w,
+            height: orig_h,
             jpeg,
             captured_at_ms: rgba.captured_at_ms,
             masked: rgba.masked,
@@ -126,12 +129,15 @@ impl DoAnythingExecutor {
             return Ok(None);
         };
         let ratio = diff_opt.map(|d| d.changed_ratio).unwrap_or(1.0);
-        let jpeg = rgba.encode_jpeg(quality)?;
+        let orig_w = rgba.width;
+        let orig_h = rgba.height;
+        let scaled = downscale_frame_max_edge(&rgba, 1024)?;
+        let jpeg = scaled.encode_jpeg(quality)?;
         let seq = self.frame_seq.fetch_add(1, Ordering::Relaxed);
         let frame = ScreenFrame {
             seq,
-            width: rgba.width,
-            height: rgba.height,
+            width: orig_w,
+            height: orig_h,
             jpeg,
             captured_at_ms: rgba.captured_at_ms,
             masked: rgba.masked,
@@ -259,7 +265,32 @@ impl DoAnythingExecutor {
                     ActionCommand::KeyDown { key } => desk.key_down(key),
                     ActionCommand::KeyUp { key } => desk.key_up(key),
                     ActionCommand::OpenApp { name } => {
-                        desk.step("desktop.launch", json!({ "command": name }))
+                        #[cfg(windows)]
+                        let r = {
+                            let target = map_windows_app_alias(name);
+                            std::process::Command::new("cmd")
+                                .args(["/C", "start", "", target])
+                                .spawn()
+                                .map(|_| json!({ "launched": target }))
+                                .map_err(|e| {
+                                    do_anything::sdk::SdkError::InvalidCase(format!(
+                                        "failed to launch `{target}`: {e}"
+                                    ))
+                                })
+                        };
+                        #[cfg(target_os = "macos")]
+                        let r = std::process::Command::new("open")
+                            .args(["-a", name])
+                            .spawn()
+                            .map(|_| json!({ "launched": name }))
+                            .map_err(|e| {
+                                do_anything::sdk::SdkError::InvalidCase(format!(
+                                    "failed to launch `{name}`: {e}"
+                                ))
+                            });
+                        #[cfg(target_os = "linux")]
+                        let r = desk.step("desktop.launch", json!({ "command": name }));
+                        r
                     }
                     ActionCommand::OpenUrl { url } => {
                         #[cfg(windows)]
@@ -309,5 +340,49 @@ fn parse_drag_button(raw: &str) -> DragButton {
         "right" => DragButton::Right,
         "middle" => DragButton::Middle,
         _ => DragButton::Left,
+    }
+}
+
+/// Downscales an RGBA [`FrameBuffer`] so its longest edge is at most `max_edge` pixels,
+/// keeping JPEG encoding fast and payloads compact (~40-100 KB) for low-latency VLM calls.
+fn downscale_frame_max_edge(frame: &FrameBuffer, max_edge: u32) -> Result<FrameBuffer, String> {
+    let max_dim = frame.width.max(frame.height);
+    if max_dim <= max_edge || max_edge == 0 {
+        return Ok(frame.clone());
+    }
+    let scale = f64::from(max_edge) / f64::from(max_dim);
+    let dst_w = ((f64::from(frame.width) * scale).round() as u32).max(1);
+    let dst_h = ((f64::from(frame.height) * scale).round() as u32).max(1);
+    let mut dst = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+    let src_w = frame.width as usize;
+    let src_h = frame.height as usize;
+
+    for y in 0..(dst_h as usize) {
+        let sy = ((y * src_h) / (dst_h as usize)).min(src_h - 1);
+        let src_row = sy * src_w * 4;
+        let dst_row = y * (dst_w as usize) * 4;
+        for x in 0..(dst_w as usize) {
+            let sx = ((x * src_w) / (dst_w as usize)).min(src_w - 1);
+            let s_idx = src_row + sx * 4;
+            let d_idx = dst_row + x * 4;
+            dst[d_idx..d_idx + 4].copy_from_slice(&frame.rgba[s_idx..s_idx + 4]);
+        }
+    }
+    FrameBuffer::new(dst_w, dst_h, dst, frame.masked)
+}
+
+#[cfg(windows)]
+fn map_windows_app_alias(raw: &str) -> &str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "word" | "microsoft word" | "ms word" | "winword" => "winword",
+        "excel" | "microsoft excel" => "excel",
+        "powerpoint" | "ppt" | "microsoft powerpoint" => "powerpnt",
+        "notepad" | "记事本" => "notepad",
+        "calculator" | "calc" | "计算器" => "calc",
+        "chrome" | "google chrome" => "chrome",
+        "edge" | "microsoft edge" => "msedge",
+        "explorer" | "文件资源管理器" => "explorer",
+        "terminal" | "wt" | "终端" => "wt",
+        _ => raw.trim(),
     }
 }

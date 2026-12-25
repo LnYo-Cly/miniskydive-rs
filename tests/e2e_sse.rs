@@ -73,6 +73,7 @@ async fn sse_fast_action_and_post_action_reflection_end_to_end() {
     cfg.llm.api_token_override = Some("test-token".to_string());
     cfg.context.runs_dir = tmp_runs.to_string_lossy().into_owned();
     cfg.agent.dry_run = true;
+    cfg.agent.reflect_mode = "always".to_string();
     cfg.agent.post_action_settle_ms = 0;
 
     let rt = SkyDiveRuntime::new(cfg).expect("create runtime");

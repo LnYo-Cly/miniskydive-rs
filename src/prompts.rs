@@ -24,6 +24,8 @@ Emit one command per line with NO thinking, NO markdown fences, and NO prose:
 - key_down "<single_key>"
 - key_up "<single_key>"
 - wait <ms>
+- open_app "<app_name>" (e.g. "word", "notepad", "chrome", "calc")
+- open_url "<https://...>"
 - say "<brief spoken response>"
 - done "<short summary>"
 - noop
