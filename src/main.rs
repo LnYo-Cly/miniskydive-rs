@@ -33,6 +33,12 @@ enum Commands {
         /// Run without dispatching real OS desktop input.
         #[arg(long)]
         dry_run: bool,
+        /// Enable live microphone capture (`cpal` + VAD + ASR).
+        #[arg(long)]
+        mic: bool,
+        /// Disable global Esc emergency-stop monitor.
+        #[arg(long)]
+        no_esc: bool,
     },
     /// Execute a single real-time instruction against the desktop and exit.
     Run {
@@ -42,7 +48,7 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Check active configuration, API token presence, and desktop capture readiness.
+    /// Check active configuration, API token presence, audio/hotkey status, and desktop readiness.
     Doctor,
 }
 
@@ -59,18 +65,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cfg = AppConfig::load(Some(&cli.config))?;
 
     match cli.command {
-        Commands::Serve { port, dry_run } => {
+        Commands::Serve {
+            port,
+            dry_run,
+            mic,
+            no_esc,
+        } => {
             if let Some(p) = port {
                 cfg.server.port = p;
             }
             if dry_run {
                 cfg.agent.dry_run = true;
             }
+            if mic {
+                cfg.agent.mic_enabled = true;
+            }
+            if no_esc {
+                cfg.agent.esc_monitor = false;
+            }
+            let esc_enabled = cfg.agent.esc_monitor;
+            let mic_enabled = cfg.agent.mic_enabled;
             let bind_addr: SocketAddr = format!("{}:{}", cfg.server.host, cfg.server.port)
                 .parse()
                 .map_err(|e| format!("invalid bind address: {e}"))?;
             let runtime = SkyDiveRuntime::new(cfg)?;
             runtime.spawn_screen_watcher();
+            let _esc_guard = esc_enabled.then(|| runtime.spawn_esc_guard());
+            let _mic_guard = if mic_enabled {
+                match runtime.spawn_mic_loop().await {
+                    Ok(h) => {
+                        tracing::info!("live microphone capture started");
+                        Some(h)
+                    }
+                    Err(e) => {
+                        tracing::warn!("microphone capture unavailable: {e}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             let app = build_router(runtime);
             let listener = tokio::net::TcpListener::bind(bind_addr).await?;
             tracing::info!("miniskydive-rs listening on http://{bind_addr}");
@@ -84,17 +118,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cfg.agent.dry_run = true;
             }
             let runtime = SkyDiveRuntime::new(cfg)?;
+            let _esc_guard = runtime.spawn_esc_guard();
             let summary = runtime.run_instruction(&instruction).await?;
             println!("{summary}");
         }
         Commands::Doctor => {
             let token_ok = cfg.llm.resolve_api_token().is_some();
+            let asr_token_ok = cfg.asr.resolve_api_token().is_some();
             println!(
-                "miniskydive-rs doctor:\n  dialect: {:?}\n  base_url: {}\n  model: {}\n  api_token_set: {}\n  dry_run: {}\n  mask_inputs: {}",
+                "miniskydive-rs doctor:\n  dialect: {:?}\n  base_url: {}\n  model: {}\n  api_token_set: {}\n  asr_mode: {} (token_set: {})\n  audio_feature: {}\n  esc_monitor: {}\n  dry_run: {}\n  mask_inputs: {}",
                 cfg.llm.dialect,
                 cfg.llm.base_url,
                 cfg.llm.model,
                 token_ok,
+                cfg.asr.mode,
+                asr_token_ok,
+                cfg!(feature = "audio"),
+                cfg.agent.esc_monitor,
                 cfg.agent.dry_run,
                 cfg.agent.mask_inputs,
             );

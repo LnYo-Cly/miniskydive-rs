@@ -169,6 +169,15 @@ impl HttpVlmClient {
     }
 }
 
+fn frame_data_url(bytes: &[u8]) -> String {
+    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else {
+        "image/jpeg"
+    };
+    format!("data:{mime};base64,{}", B64.encode(bytes))
+}
+
 fn build_messages(
     history: &[MemoryTurn],
     current_user_text: &str,
@@ -180,12 +189,11 @@ fn build_messages(
     })];
     for turn in history {
         if let Some(frame) = &turn.frame {
-            let b64 = B64.encode(&frame.jpeg);
             messages.push(json!({
                 "role": turn.role,
                 "content": [
                     { "type": "text", "text": turn.text },
-                    { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{b64}") } }
+                    { "type": "image_url", "image_url": { "url": frame_data_url(&frame.jpeg) } }
                 ]
             }));
         } else {
@@ -196,12 +204,11 @@ fn build_messages(
         }
     }
     if let Some(frame) = latest_frame {
-        let b64 = B64.encode(&frame.jpeg);
         messages.push(json!({
             "role": "user",
             "content": [
                 { "type": "text", "text": current_user_text },
-                { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{b64}") } }
+                { "type": "image_url", "image_url": { "url": frame_data_url(&frame.jpeg) } }
             ]
         }));
     } else {

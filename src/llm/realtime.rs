@@ -62,19 +62,24 @@ impl RealtimeBridge {
         let mut req = ws_url
             .into_client_request()
             .map_err(|e| format!("invalid Realtime WS URL: {e}"))?;
-        if dialect == LlmDialect::OpenaiRealtime {
+        if matches!(
+            dialect,
+            LlmDialect::OpenaiRealtime | LlmDialect::QwenOmniRealtime
+        ) {
             req.headers_mut().insert(
                 "Authorization",
                 format!("Bearer {token}")
                     .parse()
                     .map_err(|e| format!("invalid auth header: {e}"))?,
             );
-            req.headers_mut().insert(
-                "OpenAI-Beta",
-                "realtime=v1"
-                    .parse()
-                    .map_err(|e| format!("invalid beta header: {e}"))?,
-            );
+            if dialect == LlmDialect::OpenaiRealtime {
+                req.headers_mut().insert(
+                    "OpenAI-Beta",
+                    "realtime=v1"
+                        .parse()
+                        .map_err(|e| format!("invalid beta header: {e}"))?,
+                );
+            }
         }
 
         let (ws_stream, _) = connect_async(req)
@@ -85,6 +90,16 @@ impl RealtimeBridge {
         // Send initial session configuration frame.
         let setup_msg = match dialect {
             LlmDialect::OpenaiRealtime => json!({
+                "type": "session.update",
+                "session": {
+                    "instructions": build_system_prompt(),
+                    "modalities": ["text"],
+                    "input_audio_format": "pcm16",
+                    "turn_detection": { "type": "server_vad" },
+                }
+            }),
+            LlmDialect::QwenOmniRealtime => json!({
+                "event_id": format!("ev_{}", uuid::Uuid::new_v4().simple()),
                 "type": "session.update",
                 "session": {
                     "instructions": build_system_prompt(),
@@ -138,7 +153,10 @@ impl RealtimeBridge {
                                 break;
                             }
                             RealtimeInbound::Interrupt => {
-                                if dialect == LlmDialect::OpenaiRealtime {
+                                if matches!(
+                                    dialect,
+                                    LlmDialect::OpenaiRealtime | LlmDialect::QwenOmniRealtime
+                                ) {
                                     let _ = send_json(&mut write, &json!({ "type": "response.cancel" })).await;
                                     let _ = send_json(&mut write, &json!({ "type": "input_audio_buffer.clear" })).await;
                                 }
@@ -146,7 +164,7 @@ impl RealtimeBridge {
                             RealtimeInbound::AudioPcm16(pcm) => {
                                 let b64 = B64.encode(&pcm);
                                 let payload = match dialect {
-                                    LlmDialect::OpenaiRealtime => json!({
+                                    LlmDialect::OpenaiRealtime | LlmDialect::QwenOmniRealtime => json!({
                                         "type": "input_audio_buffer.append",
                                         "audio": b64,
                                     }),
@@ -176,6 +194,10 @@ impl RealtimeBridge {
                                             }]
                                         }
                                     }),
+                                    LlmDialect::QwenOmniRealtime => json!({
+                                        "type": "input_image_buffer.append",
+                                        "image": b64,
+                                    }),
                                     LlmDialect::GeminiLive => json!({
                                         "realtimeInput": {
                                             "mediaChunks": [{
@@ -190,7 +212,7 @@ impl RealtimeBridge {
                             }
                             RealtimeInbound::UserText(text) => {
                                 match dialect {
-                                    LlmDialect::OpenaiRealtime => {
+                                    LlmDialect::OpenaiRealtime | LlmDialect::QwenOmniRealtime => {
                                         let _ = send_json(&mut write, &json!({
                                             "type": "conversation.item.create",
                                             "item": {
@@ -264,7 +286,7 @@ fn handle_server_frame(
     out_tx: &mpsc::UnboundedSender<RealtimeOutbound>,
 ) {
     match dialect {
-        LlmDialect::OpenaiRealtime => {
+        LlmDialect::OpenaiRealtime | LlmDialect::QwenOmniRealtime => {
             let etype = val.get("type").and_then(Value::as_str).unwrap_or("");
             match etype {
                 "input_audio_buffer.speech_started" => {
@@ -341,6 +363,19 @@ fn build_ws_url(cfg: &LlmConfig, token: &str) -> Result<String, String> {
                 Ok(format!("{ws_base}?model={}", cfg.model))
             } else {
                 Ok(format!("{ws_base}/realtime?model={}", cfg.model))
+            }
+        }
+        LlmDialect::QwenOmniRealtime => {
+            let ws_base = if base.is_empty() || base.contains("openai.com") {
+                "wss://dashscope.aliyuncs.com/api-ws/v1/realtime".to_string()
+            } else {
+                base.replacen("https://", "wss://", 1)
+                    .replacen("http://", "ws://", 1)
+            };
+            if ws_base.contains("model=") {
+                Ok(ws_base)
+            } else {
+                Ok(format!("{ws_base}?model={}", cfg.model))
             }
         }
         LlmDialect::GeminiLive => {

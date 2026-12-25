@@ -10,6 +10,11 @@ license = "Apache-2.0"
 name = "miniskydive"
 path = "src/main.rs"
 
+[features]
+default = ["audio"]
+# Live cross-platform microphone capture via `cpal` (disable on headless CI if ALSA headers are absent).
+audio = ["dep:cpal"]
+
 [dependencies]
 # Core cross-platform desktop automation foundation (`DirectDesktop`, split real-time
 # inputs, `CancelToken` interruption, and zero-dependency RGBA/JPEG capture & diffing).
@@ -19,8 +24,9 @@ do-anything = { git = "https://github.com/LnYo-Cly/do-anything", branch = "main"
 axum = { version = "0.8", features = ["ws", "json"] }
 base64 = "0.22"
 clap = { version = "4.5", features = ["derive"] }
+cpal = { version = "0.18", optional = true }
 futures-util = "0.3"
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -30,6 +36,14 @@ toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+# Zero-unsafe safe Win32 `GetAsyncKeyState` for global Esc emergency-stop detection.
+winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Zero-unsafe pure-Rust X11 `QueryKeymap` for global Esc emergency-stop detection.
+x11rb = { version = "0.14", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

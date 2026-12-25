@@ -2,3 +2,5 @@
 /runs
 .env
 .env.local
+benchmarks/skydive-arena-upstream/
+benchmarks/results/

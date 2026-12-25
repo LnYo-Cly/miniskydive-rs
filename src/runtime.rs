@@ -5,12 +5,17 @@
 //! - Shared append-only multimodal memory and proactive screen-change frame watching
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 use uuid::Uuid;
 
+use crate::audio::asr::{HttpAsrClient, is_voice_filler};
+use crate::audio::mic::{MicStreamHandle, start_mic_capture};
+use crate::audio::vad::{StreamingVad, VadEvent};
 use crate::config::{AppConfig, LlmDialect};
+use crate::esc_monitor::{EscMonitorHandle, EscSignal, spawn_esc_monitor};
 use crate::executor::DoAnythingExecutor;
 use crate::llm::http_vlm::HttpVlmClient;
 use crate::llm::realtime::{RealtimeBridge, RealtimeInbound, RealtimeOutbound};
@@ -23,8 +28,10 @@ pub struct SkyDiveRuntime {
     pub executor: Arc<DoAnythingExecutor>,
     pub memory: Mutex<SharedMemory>,
     pub http_vlm: HttpVlmClient,
+    pub asr: HttpAsrClient,
     pub latest_frame: RwLock<Option<ScreenFrame>>,
     pub events: broadcast::Sender<EngineEvent>,
+    pub paused: AtomicBool,
     active_task: Mutex<Option<String>>,
 }
 
@@ -40,16 +47,106 @@ impl SkyDiveRuntime {
         let session_id = format!("s_{}", &Uuid::new_v4().simple().to_string()[..12]);
         let memory = SharedMemory::new(session_id, cfg.context.clone());
         let http_vlm = HttpVlmClient::new(cfg.llm.timeout_s)?;
+        let asr = HttpAsrClient::new()?;
         let (events, _) = broadcast::channel(256);
         Ok(Arc::new(Self {
             cfg: RwLock::new(cfg),
             executor: Arc::new(executor),
             memory: Mutex::new(memory),
             http_vlm,
+            asr,
             latest_frame: RwLock::new(None),
             events,
+            paused: AtomicBool::new(false),
             active_task: Mutex::new(None),
         }))
+    }
+
+    /// Toggles 7x24 listening/watching pause state (triggered by double-`Esc`).
+    pub fn toggle_pause(&self) -> bool {
+        let prev = self.paused.fetch_xor(true, Ordering::AcqRel);
+        !prev
+    }
+
+    /// Spawns the global `Esc` emergency-stop monitor wired to this runtime.
+    pub fn spawn_esc_guard(self: &Arc<Self>) -> EscMonitorHandle {
+        let rt = Arc::clone(self);
+        let handle = tokio::runtime::Handle::current();
+        spawn_esc_monitor(move |sig| match sig {
+            EscSignal::StopTask => {
+                rt.executor.cancel_token().cancel();
+                let rt_inner = Arc::clone(&rt);
+                handle.spawn(async move {
+                    rt_inner.stop_current_task("global_esc_pressed").await;
+                });
+            }
+            EscSignal::TogglePause => {
+                let paused = rt.toggle_pause();
+                let _ = rt.events.send(EngineEvent::Say {
+                    text: if paused {
+                        "Listening paused (Esc x2)".to_string()
+                    } else {
+                        "Listening resumed".to_string()
+                    },
+                });
+            }
+        })
+    }
+
+    /// Transcribes a complete PCM16 utterance via HTTP ASR and dispatches it if non-filler.
+    pub async fn ingest_audio_utterance(
+        &self,
+        samples: &[i16],
+        sample_rate: u32,
+    ) -> Result<String, String> {
+        let asr_cfg = self.cfg.read().await.asr.clone();
+        let text = self
+            .asr
+            .transcribe_pcm16(&asr_cfg, samples, sample_rate)
+            .await?;
+        if is_voice_filler(&text) {
+            return Ok(String::new());
+        }
+        let _ = self.run_instruction(&text).await?;
+        Ok(text)
+    }
+
+    /// Spawns live `cpal` microphone capture -> `StreamingVad` -> barge-in + HTTP ASR loop.
+    pub async fn spawn_mic_loop(self: &Arc<Self>) -> Result<MicStreamHandle, String> {
+        let vad_cfg = self.cfg.read().await.vad.clone();
+        let target_rate = vad_cfg.sample_rate;
+        let (mic_handle, mut pcm_rx) = start_mic_capture(target_rate)?;
+        let rt = Arc::clone(self);
+
+        tokio::spawn(async move {
+            let mut vad = StreamingVad::new(vad_cfg);
+            while let Some(chunk) = pcm_rx.recv().await {
+                if rt.paused.load(Ordering::Acquire) {
+                    continue;
+                }
+                for ev in vad.push_samples(&chunk) {
+                    match ev {
+                        VadEvent::SpeechStart => {
+                            // Barge-in: stop active task immediately when the user speaks.
+                            rt.stop_current_task("voice_barge_in").await;
+                        }
+                        VadEvent::Partial(_) => {}
+                        VadEvent::SpeechEnd(utterance) => {
+                            let rt_bg = Arc::clone(&rt);
+                            tokio::spawn(async move {
+                                if let Err(err) =
+                                    rt_bg.ingest_audio_utterance(&utterance, target_rate).await
+                                {
+                                    tracing::warn!("voice utterance error: {err}");
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(mic_handle)
     }
 
     /// Subscribes to live [`EngineEvent`] broadcasts.
@@ -115,7 +212,7 @@ impl SkyDiveRuntime {
                     )
                 };
                 tokio::time::sleep(Duration::from_millis(interval_ms)).await;
-                if !enabled {
+                if !enabled || rt.paused.load(Ordering::Acquire) {
                     continue;
                 }
                 let exec = Arc::clone(&rt.executor);
@@ -152,7 +249,7 @@ impl SkyDiveRuntime {
         let cfg = self.cfg.read().await.clone();
         let outcome = match cfg.llm.dialect {
             LlmDialect::Deepseek => self.run_http_dual_mode(&task_id, instruction, &cfg).await,
-            LlmDialect::OpenaiRealtime | LlmDialect::GeminiLive => {
+            LlmDialect::OpenaiRealtime | LlmDialect::QwenOmniRealtime | LlmDialect::GeminiLive => {
                 self.run_realtime_ws(&task_id, instruction, &cfg).await
             }
         };

@@ -15,6 +15,8 @@ pub enum LlmDialect {
     Deepseek,
     /// OpenAI Realtime full-duplex WebSocket (`/v1/realtime`).
     OpenaiRealtime,
+    /// Alibaba Bailian / DashScope Qwen-Omni-Realtime full-duplex WebSocket.
+    QwenOmniRealtime,
     /// Google Gemini Live full-duplex WebSocket (`BidiGenerateContent`).
     GeminiLive,
 }
@@ -25,6 +27,9 @@ impl LlmDialect {
         match raw.trim().to_ascii_lowercase().as_str() {
             "deepseek" | "openai" | "http" | "http_vlm" => Some(Self::Deepseek),
             "openai_realtime" | "realtime" => Some(Self::OpenaiRealtime),
+            "qwen_omni_realtime" | "qwen_realtime" | "dashscope_realtime" | "bailian_realtime" => {
+                Some(Self::QwenOmniRealtime)
+            }
             "gemini_live" | "gemini" => Some(Self::GeminiLive),
             _ => None,
         }
@@ -38,6 +43,8 @@ pub struct AppConfig {
     pub server: ServerConfig,
     pub llm: LlmConfig,
     pub context: ContextConfig,
+    pub vad: VadConfig,
+    pub asr: AsrConfig,
     pub agent: AgentConfig,
 }
 
@@ -141,6 +148,80 @@ impl Default for ContextConfig {
     }
 }
 
+/// Voice Activity Detection configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VadConfig {
+    pub sample_rate: u32,
+    pub frame_ms: u32,
+    pub speech_dbfs: f64,
+    pub start_ms: u32,
+    pub hangover_ms: u32,
+    pub partial_min_ms: u32,
+    pub partial_interval_ms: u32,
+}
+
+impl Default for VadConfig {
+    fn default() -> Self {
+        Self {
+            sample_rate: 16_000,
+            frame_ms: 30,
+            speech_dbfs: -42.0,
+            start_ms: 90,
+            hangover_ms: 360,
+            partial_min_ms: 360,
+            partial_interval_ms: 300,
+        }
+    }
+}
+
+/// Speech-to-text (ASR) configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AsrConfig {
+    pub mode: String,
+    pub endpoint: String,
+    pub model: String,
+    pub api_key_env: String,
+    #[serde(skip_serializing)]
+    pub api_token_override: Option<String>,
+    pub language: String,
+}
+
+impl Default for AsrConfig {
+    fn default() -> Self {
+        Self {
+            mode: "http".to_string(),
+            endpoint: "https://api.openai.com/v1/audio/transcriptions".to_string(),
+            model: "whisper-1".to_string(),
+            api_key_env: "SKYDIVE_ASR_TOKEN".to_string(),
+            api_token_override: None,
+            language: String::new(),
+        }
+    }
+}
+
+impl AsrConfig {
+    /// Resolves the active ASR API token from runtime override, configured env, or `OPENAI_API_KEY`.
+    pub fn resolve_api_token(&self) -> Option<String> {
+        if let Some(tok) = &self.api_token_override
+            && !tok.trim().is_empty()
+        {
+            return Some(tok.trim().to_string());
+        }
+        std::env::var(&self.api_key_env)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                std::env::var("OPENAI_API_KEY")
+                    .ok()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+            })
+    }
+}
+
 /// Real-time execution and proactive screen watcher parameters.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -155,6 +236,8 @@ pub struct AgentConfig {
     pub watch_interval_ms: u64,
     pub watch_min_change_ratio: f64,
     pub jpeg_quality: u8,
+    pub esc_monitor: bool,
+    pub mic_enabled: bool,
 }
 
 impl Default for AgentConfig {
@@ -170,6 +253,8 @@ impl Default for AgentConfig {
             watch_interval_ms: 600,
             watch_min_change_ratio: 0.02,
             jpeg_quality: 65,
+            esc_monitor: true,
+            mic_enabled: false,
         }
     }
 }
@@ -188,7 +273,8 @@ pub struct ConfigPatch {
 }
 
 impl AppConfig {
-    /// Loads `config.toml` if present, then applies `SKYDIVE_*` environment overrides.
+    /// Loads `config.toml` if present, then loads optional `.env.local` (without mutating global
+    /// process env) and applies `SKYDIVE_*` overrides.
     pub fn load(path: Option<&Path>) -> Result<Self, String> {
         let mut cfg = match path {
             Some(p) if p.exists() => {
@@ -200,20 +286,45 @@ impl AppConfig {
             _ => Self::default(),
         };
 
-        if let Ok(url) = std::env::var("SKYDIVE_API_BASE_URL")
-            && !url.trim().is_empty()
-        {
-            cfg.llm.base_url = url.trim().to_string();
-        }
-        if let Ok(model) = std::env::var("SKYDIVE_MODEL")
-            && !model.trim().is_empty()
-        {
-            cfg.llm.model = model.trim().to_string();
-        }
-        if let Ok(dialect) = std::env::var("SKYDIVE_DIALECT")
+        let dotenv_path = path
+            .and_then(Path::parent)
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|dir| dir.join(".env.local"))
+            .unwrap_or_else(|| Path::new(".env.local").to_path_buf());
+        let file_env = parse_dotenv_file(&dotenv_path);
+
+        let get_val = |key: &str| -> Option<String> {
+            std::env::var(key)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| file_env.get(key).cloned())
+        };
+
+        if let Some(dialect) = get_val("SKYDIVE_DIALECT")
             && let Some(parsed) = LlmDialect::parse(&dialect)
         {
             cfg.llm.dialect = parsed;
+        }
+        if let Some(url) = get_val("SKYDIVE_API_BASE_URL").or_else(|| get_val("OPENAI_BASE_URL")) {
+            cfg.llm.base_url = url;
+        }
+        if let Some(model) = get_val("SKYDIVE_MODEL") {
+            cfg.llm.model = model;
+        }
+        let resolved_tok = if cfg.llm.dialect == LlmDialect::QwenOmniRealtime {
+            get_val("DASHSCOPE_API_KEY")
+                .or_else(|| get_val(&cfg.llm.api_key_env))
+                .or_else(|| get_val("SKYDIVE_API_TOKEN"))
+        } else {
+            get_val(&cfg.llm.api_key_env)
+                .or_else(|| get_val("SKYDIVE_API_TOKEN"))
+                .or_else(|| get_val("DASHSCOPE_API_KEY"))
+        };
+        if let Some(tok) = resolved_tok {
+            cfg.llm.api_token_override = Some(tok);
+        }
+        if let Some(asr_tok) = get_val(&cfg.asr.api_key_env) {
+            cfg.asr.api_token_override = Some(asr_tok);
         }
         Ok(cfg)
     }
@@ -253,4 +364,26 @@ impl AppConfig {
         }
         Ok(())
     }
+}
+
+fn parse_dotenv_file(path: &Path) -> std::collections::BTreeMap<String, String> {
+    let mut map = std::collections::BTreeMap::new();
+    let Ok(raw) = fs::read_to_string(path) else {
+        return map;
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim().trim_matches('"').trim_matches('\'');
+        if !key.is_empty() && !val.is_empty() {
+            map.insert(key.to_string(), val.to_string());
+        }
+    }
+    map
 }

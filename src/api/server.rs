@@ -45,6 +45,7 @@ pub fn build_router(runtime: Arc<SkyDiveRuntime>) -> Router {
         .route("/v1/history", get(get_history))
         .route("/v1/input/frame", post(input_frame))
         .route("/v1/input/text", post(input_text))
+        .route("/v1/input/audio", post(input_audio))
         .route("/v1/control/stop", post(control_stop))
         .route("/v1/stream", get(stream_ws))
         .route("/v1/session", get(skydive_session_ws))
@@ -202,6 +203,39 @@ async fn input_text(
     Json(json!({ "ok": true, "accepted": true })).into_response()
 }
 
+#[derive(Debug, Deserialize)]
+struct AudioInputBody {
+    pcm16_b64: String,
+    sample_rate: Option<u32>,
+}
+
+async fn input_audio(
+    headers: HeaderMap,
+    State(rt): State<Arc<SkyDiveRuntime>>,
+    Json(body): Json<AudioInputBody>,
+) -> Response {
+    if let Err(resp) = check_security(&headers, &rt).await {
+        return resp;
+    }
+    let Ok(raw) = B64.decode(&body.pcm16_b64) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "invalid base64 in pcm16_b64" })),
+        )
+            .into_response();
+    };
+    let samples = crate::audio::pcm16_bytes_to_samples(&raw);
+    let sr = body.sample_rate.unwrap_or(16_000);
+    match rt.ingest_audio_utterance(&samples, sr).await {
+        Ok(transcript) => Json(json!({ "ok": true, "transcript": transcript })).into_response(),
+        Err(msg) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": msg })),
+        )
+            .into_response(),
+    }
+}
+
 async fn control_stop(headers: HeaderMap, State(rt): State<Arc<SkyDiveRuntime>>) -> Response {
     if let Err(resp) = check_security(&headers, &rt).await {
         return resp;
@@ -250,6 +284,9 @@ async fn handle_skydive_session(socket: WebSocket, rt: Arc<SkyDiveRuntime>) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let mut ev_rx = rt.subscribe();
     let mut last_frame_size = (1920u32, 1080u32);
+    let vad_cfg = rt.cfg.read().await.vad.clone();
+    let target_rate = vad_cfg.sample_rate;
+    let mut vad = crate::audio::vad::StreamingVad::new(vad_cfg);
 
     let forward_task = tokio::spawn(async move {
         while let Ok(ev) = ev_rx.recv().await {
@@ -264,19 +301,39 @@ async fn handle_skydive_session(socket: WebSocket, rt: Arc<SkyDiveRuntime>) {
     while let Some(Ok(msg)) = ws_rx.next().await {
         match msg {
             Message::Binary(bin) => {
-                // Binary media header `>BdI`: kind=1 -> JPEG screen frame, kind=2 -> PCM16 audio
-                if let Some((kind, _ts, seq, payload)) = decode_media_frame(&bin)
-                    && kind == 1
-                {
-                    rt.ingest_frame(ScreenFrame {
-                        seq: u64::from(seq),
-                        width: last_frame_size.0,
-                        height: last_frame_size.1,
-                        jpeg: payload.to_vec(),
-                        captured_at_ms: now_ms(),
-                        masked: true,
-                    })
-                    .await;
+                // Binary media header `>BdI`: kind=1 -> JPEG screen frame, kind=2 -> 24kHz PCM16 audio
+                if let Some((kind, _ts, seq, payload)) = decode_media_frame(&bin) {
+                    if kind == 1 {
+                        rt.ingest_frame(ScreenFrame {
+                            seq: u64::from(seq),
+                            width: last_frame_size.0,
+                            height: last_frame_size.1,
+                            jpeg: payload.to_vec(),
+                            captured_at_ms: now_ms(),
+                            masked: true,
+                        })
+                        .await;
+                    } else if kind == 2 {
+                        let pcm_24k = crate::audio::pcm16_bytes_to_samples(payload);
+                        let pcm_target =
+                            crate::audio::resample_pcm16(&pcm_24k, 24_000, target_rate);
+                        for ev in vad.push_samples(&pcm_target) {
+                            match ev {
+                                crate::audio::vad::VadEvent::SpeechStart => {
+                                    rt.stop_current_task("session_voice_barge_in").await;
+                                }
+                                crate::audio::vad::VadEvent::SpeechEnd(utterance) => {
+                                    let rt_bg = Arc::clone(&rt);
+                                    tokio::spawn(async move {
+                                        let _ = rt_bg
+                                            .ingest_audio_utterance(&utterance, target_rate)
+                                            .await;
+                                    });
+                                }
+                                crate::audio::vad::VadEvent::Partial(_) => {}
+                            }
+                        }
+                    }
                 }
             }
             Message::Text(raw) => {
@@ -304,6 +361,15 @@ async fn handle_skydive_session(socket: WebSocket, rt: Arc<SkyDiveRuntime>) {
                                     let _ = rt_bg.run_instruction(&text).await;
                                 });
                             }
+                        }
+                    }
+                    "input.audio.end" => {
+                        if let Some(crate::audio::vad::VadEvent::SpeechEnd(utterance)) = vad.flush()
+                        {
+                            let rt_bg = Arc::clone(&rt);
+                            tokio::spawn(async move {
+                                let _ = rt_bg.ingest_audio_utterance(&utterance, target_rate).await;
+                            });
                         }
                     }
                     "live.stop" => {
