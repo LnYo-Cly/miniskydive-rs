@@ -24,21 +24,6 @@
         "center": false,
         "x": 360,
         "y": 48
-      },
-      {
-        "label": "overlay",
-        "title": "MiniSkydive-rs Overlay",
-        "url": "overlay.html",
-        "width": 1280,
-        "height": 720,
-        "visible": false,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "focus": false
       }
     ],
     "security": {

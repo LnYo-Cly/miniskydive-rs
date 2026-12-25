@@ -58,6 +58,12 @@
   .chk { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 12px; cursor: pointer; flex-direction: row; }
   .chk input { width: auto; margin: 0; }
   .status { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .toast {
+    display: none; padding: 6px 10px; border-radius: 8px; font-size: 12px;
+    background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.28);
+    color: #e0f2fe; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .toast.show { display: block; }
 </style>
 </head>
 <body>
@@ -74,6 +80,7 @@
     <button class="primary" onclick="runPrompt()">Go</button>
     <button class="quit" title="Quit MiniSkydive-rs" onclick="quitApp()">&#10005;</button>
   </div>
+  <div id="toast" class="toast"></div>
   <div id="drawer" class="drawer">
     <div class="grid">
       <label>Protocol Dialect
@@ -272,15 +279,35 @@ async function quitApp() {
   }
 }
 
+const toastEl = document.getElementById('toast');
+let toastTimer = null;
+function showToast(text, ms = 4200) {
+  if (!text) return;
+  toastEl.textContent = text;
+  toastEl.classList.add('show');
+  requestAnimationFrame(syncWindowSize);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastEl.classList.remove('show');
+    requestAnimationFrame(syncWindowSize);
+  }, ms);
+}
+
 if (listen) {
   listen('skydive-event', ({ payload }) => {
     if (!payload) return;
-    if (payload.type === 'task.started') {
+    if (payload.type === 'say') {
+      showToast(payload.text);
+    } else if (payload.type === 'action.emit' && payload.raw_line) {
+      showToast('Action: ' + payload.raw_line, 2500);
+    } else if (payload.type === 'task.started') {
       dot.classList.add('busy');
       statusEl.textContent = 'Running: ' + payload.instruction;
     } else if (payload.type === 'task.completed' || payload.type === 'task.stopped' || payload.type === 'error') {
       dot.classList.remove('busy');
-      statusEl.textContent = payload.summary || payload.reason || payload.message || 'Ready';
+      const msg = payload.summary || payload.reason || payload.message || 'Ready';
+      statusEl.textContent = msg;
+      showToast(msg, 3500);
     }
   });
 }

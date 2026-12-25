@@ -1,5 +1,5 @@
 //! Native Tauri v2 desktop companion app embedding `miniskydive_rs::runtime::SkyDiveRuntime`
-//! in-process (zero IPC latency) with a frameless Floating Bar + on-demand click-through Overlay.
+//! in-process (zero IPC latency) as a compact frameless Floating Bar with zero fullscreen overlay.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -13,9 +13,8 @@ use miniskydive_rs::audio::mic::MicStreamHandle;
 use miniskydive_rs::config::{AppConfig, ConfigPatch};
 use miniskydive_rs::esc_monitor::EscMonitorHandle;
 use miniskydive_rs::runtime::SkyDiveRuntime;
-use miniskydive_rs::types::EngineEvent;
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State};
+use tauri::{AppHandle, Emitter, State};
 
 struct AppState {
     runtime: Arc<SkyDiveRuntime>,
@@ -121,19 +120,6 @@ async fn quit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), Stri
     Ok(())
 }
 
-fn fit_overlay_to_primary_monitor(app: &AppHandle) {
-    let Some(overlay) = app.get_webview_window("overlay") else {
-        return;
-    };
-    let _ = overlay.set_ignore_cursor_events(true);
-    if let Ok(Some(mon)) = overlay.primary_monitor() {
-        let pos = *mon.position();
-        let size = *mon.size();
-        let _ = overlay.set_position(PhysicalPosition::new(pos.x, pos.y));
-        let _ = overlay.set_size(PhysicalSize::new(size.width, size.height));
-    }
-}
-
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -169,45 +155,16 @@ fn main() {
             _esc: Mutex::new(None),
         })
         .setup(move |app| {
-            // Keep overlay hidden at startup so it never covers browser tabs or title bars.
-            if let Some(overlay) = app.get_webview_window("overlay") {
-                let _ = overlay.set_ignore_cursor_events(true);
-                let _ = overlay.hide();
-            }
-
             let app_handle = app.handle().clone();
             let rt_bg = Arc::clone(&rt_for_setup);
             let _bg = tauri::async_runtime::spawn(async move {
                 rt_bg.spawn_screen_watcher();
                 let esc = rt_bg.spawn_esc_guard();
 
-                // Forward live EngineEvents to Floating Bar & show Overlay only when active.
                 let mut rx = rt_bg.subscribe();
                 let ah = app_handle.clone();
                 tokio::spawn(async move {
                     while let Ok(ev) = rx.recv().await {
-                        match &ev {
-                            EngineEvent::Say { .. }
-                            | EngineEvent::ActionEmit { .. }
-                            | EngineEvent::InkDraw { .. } => {
-                                fit_overlay_to_primary_monitor(&ah);
-                                if let Some(ov) = ah.get_webview_window("overlay") {
-                                    let _ = ov.show();
-                                }
-                            }
-                            EngineEvent::TaskCompleted { .. }
-                            | EngineEvent::TaskStopped { .. }
-                            | EngineEvent::Error { .. } => {
-                                let ah_hide = ah.clone();
-                                tokio::spawn(async move {
-                                    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
-                                    if let Some(ov) = ah_hide.get_webview_window("overlay") {
-                                        let _ = ov.hide();
-                                    }
-                                });
-                            }
-                            _ => {}
-                        }
                         let _ = ah.emit("skydive-event", &ev);
                     }
                 });
