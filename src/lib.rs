@@ -10,4 +10,6 @@ pub mod memory;
 pub mod parser;
 pub mod prompts;
 pub mod runtime;
+pub mod speculative;
+pub mod tools;
 pub mod types;

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>MiniSkydive-rs Canvas</title>
+<style>
+  * { box-sizing: border-box; pointer-events: none; user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100vw; height: 100vh;
+    background: transparent !important; overflow: hidden;
+  }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const listen = window.__TAURI__?.event?.listen;
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let items = [];
+let rafId = 0;
+
+function resizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.max(1, Math.floor(window.innerWidth * dpr));
+  canvas.height = Math.max(1, Math.floor(window.innerHeight * dpr));
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+function drawSmoothPoints(pts, progress) {
+  if (!pts || pts.length < 2) return;
+  const maxIdx = Math.max(1, Math.floor((pts.length - 1) * progress));
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < maxIdx; i++) {
+    const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
+    const my = (pts[i][1] + pts[i + 1][1]) * 0.5;
+    ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
+  }
+  const last = pts[Math.min(maxIdx, pts.length - 1)];
+  ctx.lineTo(last[0], last[1]);
+  ctx.stroke();
+}
+
+function render(now) {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const alive = [];
+  for (const it of items) {
+    const age = now - it.start;
+    if (age >= it.ttl) continue;
+    alive.push(it);
+    const drawIn = Math.min(1, age / 260);
+    const fadeStart = Math.max(0, it.ttl - 650);
+    const fade = age > fadeStart ? Math.max(0, 1 - (age - fadeStart) / 650) : 1;
+
+    ctx.save();
+    const isMarker = it.kind === 'marker' || (it.width >= 14 && (it.kind === 'circle' || it.kind === 'ellipse'));
+    ctx.globalAlpha = (isMarker ? 0.36 : 0.94) * fade;
+    ctx.strokeStyle = it.color || '#38bdf8';
+    ctx.lineWidth = (it.width || 5) * (window.devicePixelRatio || 1);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (!isMarker) {
+      ctx.shadowColor = it.color || '#38bdf8';
+      ctx.shadowBlur = 10 * (window.devicePixelRatio || 1);
+    }
+
+    if (it.kind === 'pen' || it.kind === 'marker') {
+      drawSmoothPoints(it.points, drawIn);
+    } else if (it.kind === 'circle') {
+      ctx.beginPath();
+      ctx.arc(it.cx, it.cy, Math.max(2, it.r), -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * drawIn);
+      ctx.stroke();
+    } else if (it.kind === 'ellipse') {
+      const rad = ((it.angle_deg || 0) * Math.PI) / 180;
+      ctx.beginPath();
+      ctx.ellipse(it.cx, it.cy, Math.max(2, it.rx), Math.max(2, it.ry), rad, 0, Math.PI * 2 * drawIn);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  items = alive;
+  if (items.length > 0) {
+    rafId = requestAnimationFrame(render);
+  } else {
+    rafId = 0;
+  }
+}
+
+function kick() {
+  if (!rafId) rafId = requestAnimationFrame(render);
+}
+
+if (listen) {
+  listen('skydive-canvas', ({ payload }) => {
+    if (!payload) return;
+    resizeCanvas();
+    items.push({
+      ...payload,
+      start: performance.now(),
+      ttl: Math.max(1000, payload.ttl_ms || 5500),
+    });
+    if (items.length > 48) items.shift();
+    kick();
+  });
+  listen('skydive-canvas-clear', () => {
+    items = [];
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  });
+}
+</script>
+</body>
+</html>

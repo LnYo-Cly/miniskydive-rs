@@ -14,18 +14,29 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use crate::config::{LlmConfig, LlmDialect};
 use crate::parser::LineActionParser;
-use crate::prompts::build_system_prompt;
+use crate::prompts::build_realtime_system_prompt;
 use crate::types::{ActionCommand, ScreenFrame};
+
+/// Session startup mode for [`RealtimeBridge`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RealtimeSessionMode {
+    /// Live full-duplex microphone voice session (`server_vad` enabled).
+    Voice,
+    /// Text + screen-frame turn-based session (`turn_detection: null` so Bailian commits images cleanly).
+    Text,
+}
 
 /// Inbound messages sent from the runtime into a live full-duplex WebSocket session.
 #[derive(Debug, Clone)]
 pub enum RealtimeInbound {
-    /// Raw PCM16 mono audio chunk (24kHz for OpenAI Realtime, 16kHz for Gemini Live).
+    /// Raw PCM16 mono audio chunk (24kHz for OpenAI Realtime, 16kHz for Bailian/Gemini Live).
     AudioPcm16(Vec<u8>),
-    /// Live JPEG screen frame.
+    /// Live JPEG screen frame (streamed during active speech).
     ScreenJpeg(ScreenFrame),
-    /// Direct text instruction.
+    /// Direct text instruction without a fresh screen commit.
     UserText(String),
+    /// Atomic multimodal turn (fresh screen frame + text prompt) with verified Bailian image-commit.
+    TurnWithFrame { frame: ScreenFrame, text: String },
     /// Interrupts any in-flight model response immediately.
     Interrupt,
     /// Gracefully closes the WebSocket session.
@@ -36,22 +47,35 @@ pub enum RealtimeInbound {
 #[derive(Debug, Clone)]
 pub enum RealtimeOutbound {
     ActionLine(String, ActionCommand),
+    AudioDelta { pcm16: Vec<u8>, sample_rate: u32 },
+    PartialTranscript(String),
     Transcript(String),
     SpeechStarted,
+    SpeechStopped,
     TurnDone,
+    Closed(String),
     Error(String),
 }
 
 /// Handle to a running background OpenAI Realtime or Gemini Live WebSocket session.
+#[derive(Clone)]
 pub struct RealtimeBridge {
     tx: mpsc::UnboundedSender<RealtimeInbound>,
 }
 
 impl RealtimeBridge {
-    /// Connects to either OpenAI Realtime or Google Gemini Live based on `cfg.dialect`
-    /// and returns `(bridge_handle, outbound_receiver)`.
+    /// Connects to Realtime WS in full-duplex voice mode (`server_vad` enabled).
     pub async fn connect(
         cfg: &LlmConfig,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<RealtimeOutbound>), String> {
+        Self::connect_with_mode(cfg, RealtimeSessionMode::Voice).await
+    }
+
+    /// Connects to OpenAI Realtime, Alibaba Bailian Qwen-Omni-Realtime, or Google Gemini Live
+    /// in the requested [`RealtimeSessionMode`].
+    pub async fn connect_with_mode(
+        cfg: &LlmConfig,
+        mode: RealtimeSessionMode,
     ) -> Result<(Self, mpsc::UnboundedReceiver<RealtimeOutbound>), String> {
         let token = cfg
             .resolve_api_token()
@@ -87,25 +111,59 @@ impl RealtimeBridge {
             .map_err(|e| format!("Realtime WebSocket handshake failed: {e}"))?;
         let (mut write, mut read) = ws_stream.split();
 
+        let modalities = if cfg.realtime_audio_out && mode == RealtimeSessionMode::Voice {
+            json!(["text", "audio"])
+        } else {
+            json!(["text"])
+        };
+        let voice_turn_detection = json!({
+            "type": "server_vad",
+            "threshold": 0.4,
+            "prefix_padding_ms": 200,
+            "silence_duration_ms": 350,
+            "create_response": true,
+            "interrupt_response": true,
+        });
+        let initial_td = if mode == RealtimeSessionMode::Voice {
+            voice_turn_detection.clone()
+        } else {
+            Value::Null
+        };
+
         // Send initial session configuration frame.
         let setup_msg = match dialect {
             LlmDialect::OpenaiRealtime => json!({
                 "type": "session.update",
                 "session": {
-                    "instructions": build_system_prompt(),
-                    "modalities": ["text"],
+                    "instructions": build_realtime_system_prompt(),
+                    "modalities": modalities,
                     "input_audio_format": "pcm16",
-                    "turn_detection": { "type": "server_vad" },
+                    "input_audio_transcription": { "model": "gpt-4o-mini-transcribe" },
+                    "turn_detection": if mode == RealtimeSessionMode::Voice {
+                        json!({
+                            "type": "server_vad",
+                            "threshold": 0.45,
+                            "prefix_padding_ms": 200,
+                            "silence_duration_ms": 380,
+                            "create_response": true,
+                            "interrupt_response": true,
+                        })
+                    } else {
+                        Value::Null
+                    },
                 }
             }),
             LlmDialect::QwenOmniRealtime => json!({
                 "event_id": format!("ev_{}", uuid::Uuid::new_v4().simple()),
                 "type": "session.update",
                 "session": {
-                    "instructions": build_system_prompt(),
-                    "modalities": ["text"],
+                    "instructions": build_realtime_system_prompt(),
+                    "modalities": modalities,
                     "input_audio_format": "pcm16",
-                    "turn_detection": { "type": "server_vad" },
+                    "input_audio_transcription": {
+                        "model": "qwen3-asr-flash-realtime",
+                    },
+                    "turn_detection": initial_td,
                 }
             }),
             LlmDialect::GeminiLive => {
@@ -114,12 +172,17 @@ impl RealtimeBridge {
                 } else {
                     format!("models/{}", cfg.model)
                 };
+                let resp_mods = if cfg.realtime_audio_out && mode == RealtimeSessionMode::Voice {
+                    json!(["TEXT", "AUDIO"])
+                } else {
+                    json!(["TEXT"])
+                };
                 json!({
                     "setup": {
                         "model": model_name,
-                        "generationConfig": { "responseModalities": ["TEXT"] },
+                        "generationConfig": { "responseModalities": resp_mods },
                         "systemInstruction": {
-                            "parts": [{ "text": build_system_prompt() }]
+                            "parts": [{ "text": build_realtime_system_prompt() }]
                         },
                         "contextWindowCompression": { "slidingWindow": {} },
                         "sessionResumption": {},
@@ -128,7 +191,7 @@ impl RealtimeBridge {
             }
             LlmDialect::Deepseek => {
                 return Err(
-                    "RealtimeBridge requires dialect `openai_realtime` or `gemini_live`"
+                    "RealtimeBridge requires dialect `openai_realtime`, `qwen_omni_realtime`, or `gemini_live`"
                         .to_string(),
                 );
             }
@@ -140,9 +203,16 @@ impl RealtimeBridge {
 
         let (in_tx, mut in_rx) = mpsc::unbounded_channel::<RealtimeInbound>();
         let (out_tx, out_rx) = mpsc::unbounded_channel::<RealtimeOutbound>();
+        let resp_modalities = modalities.clone();
+        let sys_instructions = build_realtime_system_prompt();
 
         tokio::spawn(async move {
             let mut parser = LineActionParser::new();
+            let mut qwen_audio_primed = false;
+            let mut qwen_vad_active = mode == RealtimeSessionMode::Voice;
+            let mut restore_qwen_vad = false;
+            let mut partial_buf = String::new();
+            let mut close_reason = "closed".to_string();
             loop {
                 tokio::select! {
                     inbound = in_rx.recv() => {
@@ -150,6 +220,7 @@ impl RealtimeBridge {
                         match msg {
                             RealtimeInbound::Close => {
                                 let _ = write.close().await;
+                                close_reason = "client_close".to_string();
                                 break;
                             }
                             RealtimeInbound::Interrupt => {
@@ -162,6 +233,12 @@ impl RealtimeBridge {
                                 }
                             }
                             RealtimeInbound::AudioPcm16(pcm) => {
+                                // Never pollute the manual audio buffer while a Bailian TurnWithFrame
+                                // continuation is temporarily running with `turn_detection: null`.
+                                if dialect == LlmDialect::QwenOmniRealtime && restore_qwen_vad {
+                                    continue;
+                                }
+                                qwen_audio_primed = true;
                                 let b64 = B64.encode(&pcm);
                                 let payload = match dialect {
                                     LlmDialect::OpenaiRealtime | LlmDialect::QwenOmniRealtime => json!({
@@ -178,9 +255,25 @@ impl RealtimeBridge {
                                     }),
                                     LlmDialect::Deepseek => continue,
                                 };
-                                let _ = send_json(&mut write, &payload).await;
+                                if let Err(e) = send_json(&mut write, &payload).await {
+                                    close_reason = e;
+                                    break;
+                                }
                             }
                             RealtimeInbound::ScreenJpeg(frame) => {
+                                if dialect == LlmDialect::QwenOmniRealtime && !qwen_audio_primed {
+                                    // Bailian requires at least one audio append before appending images.
+                                    let silence_b64 = B64.encode(vec![0u8; 3200]);
+                                    let _ = send_json(
+                                        &mut write,
+                                        &json!({
+                                            "type": "input_audio_buffer.append",
+                                            "audio": silence_b64,
+                                        }),
+                                    )
+                                    .await;
+                                    qwen_audio_primed = true;
+                                }
                                 let b64 = B64.encode(&frame.jpeg);
                                 let payload = match dialect {
                                     LlmDialect::OpenaiRealtime => json!({
@@ -223,10 +316,102 @@ impl RealtimeBridge {
                                         })).await;
                                         let _ = send_json(&mut write, &json!({
                                             "type": "response.create",
-                                            "response": { "modalities": ["text"] }
+                                            "response": { "modalities": resp_modalities }
                                         })).await;
                                     }
                                     LlmDialect::GeminiLive => {
+                                        let _ = send_json(&mut write, &json!({
+                                            "clientContent": {
+                                                "turns": [{
+                                                    "role": "user",
+                                                    "parts": [{ "text": text }]
+                                                }],
+                                                "turnComplete": true
+                                            }
+                                        })).await;
+                                    }
+                                    LlmDialect::Deepseek => {}
+                                }
+                            }
+                            RealtimeInbound::TurnWithFrame { frame, text } => {
+                                let img_b64 = B64.encode(&frame.jpeg);
+                                match dialect {
+                                    LlmDialect::QwenOmniRealtime => {
+                                        // Verified against Bailian: committing 300ms silence + image with
+                                        // `turn_detection: null` guarantees real `video_tokens > 0` on
+                                        // text and multi-step continuation turns.
+                                        if qwen_vad_active {
+                                            let _ = send_json(&mut write, &json!({
+                                                "type": "input_audio_buffer.clear",
+                                            })).await;
+                                            let _ = send_json(&mut write, &json!({
+                                                "event_id": format!("ev_{}", uuid::Uuid::new_v4().simple()),
+                                                "type": "session.update",
+                                                "session": {
+                                                    "instructions": sys_instructions,
+                                                    "modalities": resp_modalities,
+                                                    "input_audio_format": "pcm16",
+                                                    "turn_detection": Value::Null,
+                                                }
+                                            })).await;
+                                            qwen_vad_active = false;
+                                            restore_qwen_vad = true;
+                                        }
+                                        let sil_b64 = B64.encode(vec![0u8; 9600]);
+                                        let _ = send_json(&mut write, &json!({
+                                            "type": "input_audio_buffer.append",
+                                            "audio": sil_b64,
+                                        })).await;
+                                        let _ = send_json(&mut write, &json!({
+                                            "type": "input_image_buffer.append",
+                                            "image": img_b64,
+                                        })).await;
+                                        let _ = send_json(&mut write, &json!({
+                                            "type": "input_audio_buffer.commit",
+                                        })).await;
+                                        let _ = send_json(&mut write, &json!({
+                                            "type": "conversation.item.create",
+                                            "item": {
+                                                "type": "message",
+                                                "role": "user",
+                                                "content": [{ "type": "input_text", "text": text }]
+                                            }
+                                        })).await;
+                                        let _ = send_json(&mut write, &json!({
+                                            "type": "response.create",
+                                            "response": { "modalities": resp_modalities }
+                                        })).await;
+                                        qwen_audio_primed = false;
+                                    }
+                                    LlmDialect::OpenaiRealtime => {
+                                        let _ = send_json(&mut write, &json!({
+                                            "type": "conversation.item.create",
+                                            "item": {
+                                                "type": "message",
+                                                "role": "user",
+                                                "content": [
+                                                    {
+                                                        "type": "input_image",
+                                                        "image_url": format!("data:image/jpeg;base64,{img_b64}")
+                                                    },
+                                                    { "type": "input_text", "text": text }
+                                                ]
+                                            }
+                                        })).await;
+                                        let _ = send_json(&mut write, &json!({
+                                            "type": "response.create",
+                                            "response": { "modalities": resp_modalities }
+                                        })).await;
+                                    }
+                                    LlmDialect::GeminiLive => {
+                                        let _ = send_json(&mut write, &json!({
+                                            "realtimeInput": {
+                                                "mediaChunks": [{
+                                                    "mimeType": "image/jpeg",
+                                                    "data": img_b64,
+                                                }]
+                                            }
+                                        })).await;
                                         let _ = send_json(&mut write, &json!({
                                             "clientContent": {
                                                 "turns": [{
@@ -253,9 +438,68 @@ impl RealtimeBridge {
                         let Ok(val) = serde_json::from_str::<Value>(&text) else {
                             continue;
                         };
-                        handle_server_frame(dialect, &val, &mut parser, &out_tx);
+                        let etype = val
+                            .get("type")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        tracing::debug!(
+                            dialect = ?dialect,
+                            event_type = etype,
+                            raw = %text,
+                            "realtime ws rx"
+                        );
+                        if matches!(
+                            etype,
+                            "input_audio_buffer.committed"
+                                | "input_audio_buffer.cleared"
+                                | "input_audio_buffer.speech_stopped"
+                                | "response.done"
+                        ) {
+                            qwen_audio_primed = false;
+                        }
+                        if dialect == LlmDialect::QwenOmniRealtime
+                            && (etype == "error" || val.get("code").is_some())
+                        {
+                            let err_msg = val
+                                .pointer("/error/message")
+                                .or_else(|| val.get("message"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            if err_msg.contains("append image before append audio") {
+                                qwen_audio_primed = false;
+                                tracing::debug!("ignoring benign bailian image-before-audio race");
+                                continue;
+                            }
+                        }
+                        if matches!(etype, "response.done" | "error" | "response.cancelled")
+                            && dialect == LlmDialect::QwenOmniRealtime
+                            && restore_qwen_vad
+                        {
+                            restore_qwen_vad = false;
+                            qwen_vad_active = true;
+                            let _ = send_json(&mut write, &json!({
+                                "type": "input_audio_buffer.clear",
+                            })).await;
+                            let _ = send_json(&mut write, &json!({
+                                "event_id": format!("ev_{}", uuid::Uuid::new_v4().simple()),
+                                "type": "session.update",
+                                "session": {
+                                    "instructions": sys_instructions,
+                                    "modalities": resp_modalities,
+                                    "input_audio_format": "pcm16",
+                                    "input_audio_transcription": {
+                                        "model": "qwen3-asr-flash-realtime",
+                                    },
+                                    "turn_detection": voice_turn_detection,
+                                }
+                            })).await;
+                        }
+                        handle_server_frame(dialect, &val, &mut parser, &mut partial_buf, &out_tx);
                     }
                 }
+            }
+            if close_reason != "client_close" {
+                let _ = out_tx.send(RealtimeOutbound::Closed(close_reason));
             }
         });
 
@@ -283,17 +527,51 @@ fn handle_server_frame(
     dialect: LlmDialect,
     val: &Value,
     parser: &mut LineActionParser,
+    partial_buf: &mut String,
     out_tx: &mpsc::UnboundedSender<RealtimeOutbound>,
 ) {
     match dialect {
         LlmDialect::OpenaiRealtime | LlmDialect::QwenOmniRealtime => {
+            if let Some(code) = val.get("code").and_then(Value::as_str) {
+                let msg = val
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown Realtime API error");
+                let _ = out_tx.send(RealtimeOutbound::Error(format!("{code}: {msg}")));
+                return;
+            }
             let etype = val.get("type").and_then(Value::as_str).unwrap_or("");
             match etype {
                 "input_audio_buffer.speech_started" => {
+                    partial_buf.clear();
                     let _ = out_tx.send(RealtimeOutbound::SpeechStarted);
                 }
+                "input_audio_buffer.speech_stopped" => {
+                    let _ = out_tx.send(RealtimeOutbound::SpeechStopped);
+                }
+                "conversation.item.input_audio_transcription.text" => {
+                    let confirmed = val.get("text").and_then(Value::as_str).unwrap_or("");
+                    let stash = val.get("stash").and_then(Value::as_str).unwrap_or("");
+                    let combined = format!("{confirmed}{stash}");
+                    if !combined.trim().is_empty() {
+                        *partial_buf = combined.clone();
+                        let _ = out_tx.send(RealtimeOutbound::PartialTranscript(combined));
+                    }
+                }
+                "conversation.item.input_audio_transcription.delta" => {
+                    if let Some(delta) = val.get("delta").and_then(Value::as_str)
+                        && !delta.is_empty()
+                    {
+                        partial_buf.push_str(delta);
+                        let _ =
+                            out_tx.send(RealtimeOutbound::PartialTranscript(partial_buf.clone()));
+                    }
+                }
                 "conversation.item.input_audio_transcription.completed" => {
-                    if let Some(t) = val.get("transcript").and_then(Value::as_str) {
+                    partial_buf.clear();
+                    if let Some(t) = val.get("transcript").and_then(Value::as_str)
+                        && !t.trim().is_empty()
+                    {
                         let _ = out_tx.send(RealtimeOutbound::Transcript(t.to_string()));
                     }
                 }
@@ -306,8 +584,19 @@ fn handle_server_frame(
                         }
                     }
                 }
+                "response.audio.delta" | "response.output_audio.delta" => {
+                    if let Some(b64) = val.get("delta").and_then(Value::as_str)
+                        && let Ok(pcm16) = B64.decode(b64)
+                        && !pcm16.is_empty()
+                    {
+                        let _ = out_tx.send(RealtimeOutbound::AudioDelta {
+                            pcm16,
+                            sample_rate: 24_000,
+                        });
+                    }
+                }
                 "response.done" => {
-                    if let Some((raw, cmd)) = parser.finish() {
+                    for (raw, cmd) in parser.finish() {
                         let _ = out_tx.send(RealtimeOutbound::ActionLine(raw, cmd));
                     }
                     let _ = out_tx.send(RealtimeOutbound::TurnDone);
@@ -333,6 +622,18 @@ fn handle_server_frame(
                             let _ = out_tx.send(RealtimeOutbound::ActionLine(raw, cmd));
                         }
                     }
+                    if let Some(inline) = part.get("inlineData")
+                        && let Some(mime) = inline.get("mimeType").and_then(Value::as_str)
+                        && mime.starts_with("audio/pcm")
+                        && let Some(b64) = inline.get("data").and_then(Value::as_str)
+                        && let Ok(pcm16) = B64.decode(b64)
+                        && !pcm16.is_empty()
+                    {
+                        let _ = out_tx.send(RealtimeOutbound::AudioDelta {
+                            pcm16,
+                            sample_rate: 24_000,
+                        });
+                    }
                 }
             }
             if val
@@ -340,7 +641,7 @@ fn handle_server_frame(
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
             {
-                if let Some((raw, cmd)) = parser.finish() {
+                for (raw, cmd) in parser.finish() {
                     let _ = out_tx.send(RealtimeOutbound::ActionLine(raw, cmd));
                 }
                 let _ = out_tx.send(RealtimeOutbound::TurnDone);

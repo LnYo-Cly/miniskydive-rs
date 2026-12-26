@@ -37,22 +37,25 @@ partial_interval_ms = 300
 
 [asr]
 # "http" (OpenAI-compatible /v1/audio/transcriptions) | "disabled"
-mode = "http"
+mode = "local"
 endpoint = "https://api.openai.com/v1/audio/transcriptions"
 model = "whisper-1"
 api_key_env = "SKYDIVE_ASR_TOKEN"
 language = ""
 
 [agent]
-max_steps_per_task = 24
-fast_burst_max_steps = 8
-reflect_mode = "smart"
+max_steps_per_task = 36
+fast_burst_max_steps = 6
+reflect_mode = "adaptive"
 dry_run = false
-mask_inputs = true
-post_action_settle_ms = 150
+mask_inputs = false
+post_action_settle_ms = 180
 proactive_screen_watch = true
 watch_interval_ms = 600
 watch_min_change_ratio = 0.02
 jpeg_quality = 65
 esc_monitor = true
 mic_enabled = false
+virtual_cursor = true
+allow_slow_bash = true
+proactive_vision_act = false

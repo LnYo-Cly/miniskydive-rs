@@ -7,6 +7,8 @@
 
 pub mod asr;
 pub mod mic;
+pub mod realtime_asr;
+pub mod speaker;
 pub mod vad;
 
 /// Linearly resamples mono PCM16 samples from `src_rate` Hz to `dst_rate` Hz.

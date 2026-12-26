@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>MiniSkydive-rs Highlight</title>
+<style>
+  * { box-sizing: border-box; pointer-events: none; user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: transparent !important; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  }
+  @keyframes framePulse {
+    0% { opacity: 0; transform: scale(1.03); }
+    18% { opacity: 1; transform: scale(1); }
+    85% { opacity: 0.96; }
+    100% { opacity: 0.92; }
+  }
+  .wrap {
+    position: relative; width: 100%; height: 100%;
+    padding: 30px 10px 10px 10px;
+    animation: framePulse 280ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+  .pill {
+    position: absolute; top: 4px; left: 10px;
+    max-width: calc(100% - 20px);
+    padding: 3px 10px; border-radius: 999px;
+    background: rgba(15, 23, 42, 0.92);
+    border: 1px solid rgba(56, 189, 248, 0.8);
+    color: #e0f2fe; font-size: 11px; font-weight: 700;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    box-shadow: 0 4px 12px rgba(2, 6, 23, 0.45);
+  }
+  .pill.empty { display: none; }
+  .box {
+    position: relative; width: 100%; height: 100%;
+    border-radius: 10px;
+    border: 2.5px solid var(--accent, #38bdf8);
+    background: rgba(56, 189, 248, 0.10);
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.45), inset 0 0 12px rgba(56, 189, 248, 0.16);
+  }
+  .corner {
+    position: absolute; width: 14px; height: 14px;
+    border: 3px solid #34d399;
+  }
+  .tl { top: -2px; left: -2px; border-right: none; border-bottom: none; border-radius: 8px 0 0 0; }
+  .tr { top: -2px; right: -2px; border-left: none; border-bottom: none; border-radius: 0 8px 0 0; }
+  .bl { bottom: -2px; left: -2px; border-right: none; border-top: none; border-radius: 0 0 0 8px; }
+  .br { bottom: -2px; right: -2px; border-left: none; border-top: none; border-radius: 0 0 8px 0; }
+</style>
+</head>
+<body>
+<div id="wrap" class="wrap">
+  <div id="pill" class="pill empty"></div>
+  <div id="box" class="box">
+    <div class="corner tl"></div>
+    <div class="corner tr"></div>
+    <div class="corner bl"></div>
+    <div class="corner br"></div>
+  </div>
+</div>
+<script>
+const listen = window.__TAURI__?.event?.listen;
+const wrap = document.getElementById('wrap');
+const pill = document.getElementById('pill');
+const box = document.getElementById('box');
+
+if (listen) {
+  listen('skydive-highlight', ({ payload }) => {
+    const label = (payload?.label || '').trim();
+    const color = payload?.color || '#38bdf8';
+    box.style.setProperty('--accent', color);
+    if (label) {
+      pill.textContent = label;
+      pill.classList.remove('empty');
+    } else {
+      pill.textContent = '';
+      pill.classList.add('empty');
+    }
+    wrap.style.animation = 'none';
+    void wrap.offsetWidth;
+    wrap.style.animation = '';
+  });
+}
+</script>
+</body>
+</html>

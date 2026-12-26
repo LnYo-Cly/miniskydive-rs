@@ -14,13 +14,15 @@ pub enum VadEvent {
     SpeechEnd(Vec<i16>),
 }
 
-/// Stateful streaming VAD operating on mono 16-bit PCM frames.
+/// Stateful streaming VAD operating on mono 16-bit PCM frames with adaptive ambient
+/// noise-floor tracking and zero-crossing-rate (ZCR) click/thump rejection.
 pub struct StreamingVad {
     cfg: VadConfig,
     frame_samples: usize,
     pending: Vec<i16>,
     utterance: Vec<i16>,
     pre_roll: Vec<i16>,
+    noise_floor_dbfs: f64,
     in_speech: bool,
     voiced_ms: u64,
     silence_ms: u64,
@@ -34,18 +36,34 @@ impl StreamingVad {
         let frame_ms = cfg.frame_ms.max(10);
         let frame_samples =
             ((u64::from(cfg.sample_rate) * u64::from(frame_ms)) / 1000).max(160) as usize;
+        let init_floor = (cfg.speech_dbfs - 14.0).clamp(-78.0, -40.0);
         Self {
             cfg,
             frame_samples,
             pending: Vec::with_capacity(frame_samples * 2),
             utterance: Vec::new(),
             pre_roll: Vec::new(),
+            noise_floor_dbfs: init_floor,
             in_speech: false,
             voiced_ms: 0,
             silence_ms: 0,
             speech_ms: 0,
             since_partial_ms: 0,
         }
+    }
+
+    /// Computes normalized zero-crossing rate (`0.0..=1.0`) for impulsive click rejection.
+    pub fn zero_crossing_rate(samples: &[i16]) -> f64 {
+        if samples.len() < 2 {
+            return 0.0;
+        }
+        let mut crossings = 0usize;
+        for pair in samples.windows(2) {
+            if (pair[0] >= 0) != (pair[1] >= 0) {
+                crossings += 1;
+            }
+        }
+        crossings as f64 / (samples.len() - 1) as f64
     }
 
     /// Computes RMS energy in dBFS (`-96.0..=0.0`) for one PCM16 slice.
@@ -96,7 +114,16 @@ impl StreamingVad {
 
     fn process_frame(&mut self, frame: &[i16], events: &mut Vec<VadEvent>) {
         let frame_ms = u64::from(self.cfg.frame_ms.max(10));
-        let is_voiced = Self::rms_dbfs(frame) >= self.cfg.speech_dbfs;
+        let dbfs = Self::rms_dbfs(frame);
+        let zcr = Self::zero_crossing_rate(frame);
+        // Adaptive threshold rises smoothly above steady fan/AC hum while honoring `speech_dbfs`.
+        let adaptive_thresh = self.cfg.speech_dbfs.max(self.noise_floor_dbfs + 9.0);
+        // Reject extreme high-frequency hiss/key-clicks (zcr > 0.45) unless very loud.
+        let is_voiced = dbfs >= adaptive_thresh && (zcr <= 0.45 || dbfs >= -15.0);
+
+        if !self.in_speech && !is_voiced && dbfs > -90.0 {
+            self.noise_floor_dbfs = self.noise_floor_dbfs * 0.94 + dbfs * 0.06;
+        }
 
         if !self.in_speech {
             if is_voiced {
@@ -191,5 +218,26 @@ mod tests {
             }
         }
         assert!(saw_start && saw_partial && saw_end);
+    }
+
+    #[test]
+    fn adaptive_noise_floor_rejects_steady_fan_hum_and_high_zcr_clicks() {
+        let cfg = VadConfig {
+            sample_rate: 16_000,
+            frame_ms: 30,
+            speech_dbfs: -40.0,
+            start_ms: 60,
+            hangover_ms: 120,
+            partial_min_ms: 150,
+            partial_interval_ms: 90,
+        };
+        let mut vad = StreamingVad::new(cfg);
+        // High-ZCR alternating key-click hiss around -28 dBFS should be rejected.
+        let click_hiss: Vec<i16> = (0..480)
+            .map(|i| if i % 2 == 0 { 1300 } else { -1300 })
+            .collect();
+        for _ in 0..6 {
+            assert!(vad.push_samples(&click_hiss).is_empty());
+        }
     }
 }

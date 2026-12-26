@@ -22,12 +22,75 @@ pub fn norm_to_pixel(coord_1000: i32, size: u32) -> i32 {
     ((clamped / 1000.0) * f64::from(size - 1)).round() as i32
 }
 
+/// Maps a model coordinate in either screenshot pixel space (`0..image_size`) or
+/// normalized `0..1000` space into physical display pixel coordinates (`0..screen_size`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoordMode {
+    /// Model emits exact pixel coordinates matching the sent screenshot (`image_w x image_h`).
+    ImagePixel { image_w: u32, image_h: u32 },
+    /// Model emits normalized `0..=1000` coordinates (used by cloud Realtime WS models).
+    Norm1000,
+}
+
+impl CoordMode {
+    pub fn map_x(self, coord: i32, screen_w: u32) -> i32 {
+        if screen_w <= 1 {
+            return 0;
+        }
+        match self {
+            Self::Norm1000 => norm_to_pixel(coord, screen_w),
+            Self::ImagePixel { image_w, .. } => {
+                let src = image_w.max(1);
+                let clamped = coord.clamp(0, src as i32) as f64;
+                ((clamped / f64::from(src)) * f64::from(screen_w))
+                    .round()
+                    .clamp(0.0, f64::from(screen_w - 1)) as i32
+            }
+        }
+    }
+
+    pub fn map_y(self, coord: i32, screen_h: u32) -> i32 {
+        if screen_h <= 1 {
+            return 0;
+        }
+        match self {
+            Self::Norm1000 => norm_to_pixel(coord, screen_h),
+            Self::ImagePixel { image_h, .. } => {
+                let src = image_h.max(1);
+                let clamped = coord.clamp(0, src as i32) as f64;
+                ((clamped / f64::from(src)) * f64::from(screen_h))
+                    .round()
+                    .clamp(0.0, f64::from(screen_h - 1)) as i32
+            }
+        }
+    }
+
+    pub fn map_radius(self, r: i32, screen_w: u32, screen_h: u32) -> i32 {
+        let min_screen = screen_w.min(screen_h).max(1);
+        match self {
+            Self::Norm1000 => norm_to_pixel(r, min_screen).max(2),
+            Self::ImagePixel { image_w, image_h } => {
+                let min_img = image_w.min(image_h).max(1);
+                ((f64::from(r.max(1)) / f64::from(min_img)) * f64::from(min_screen))
+                    .round()
+                    .max(2.0) as i32
+            }
+        }
+    }
+}
+
 /// A captured JPEG screen frame held in memory.
 #[derive(Debug, Clone)]
 pub struct ScreenFrame {
     pub seq: u64,
+    /// Physical desktop screen width in pixels.
     pub width: u32,
+    /// Physical desktop screen height in pixels.
     pub height: u32,
+    /// Encoded JPEG image width sent to the model (e.g. 1280 for 1080p screen).
+    pub image_width: u32,
+    /// Encoded JPEG image height sent to the model (e.g. 720 for 1080p screen).
+    pub image_height: u32,
     pub jpeg: Vec<u8>,
     pub captured_at_ms: u64,
     pub masked: bool,
@@ -74,6 +137,23 @@ pub enum ActionCommand {
         duration_ms: u64,
         smooth: bool,
     },
+    Stroke {
+        points: Vec<(i32, i32)>,
+    },
+    Circle {
+        cx: i32,
+        cy: i32,
+        r: i32,
+        segments: u32,
+    },
+    Ellipse {
+        cx: i32,
+        cy: i32,
+        rx: i32,
+        ry: i32,
+        angle_deg: f64,
+        segments: u32,
+    },
     Scroll {
         x: i32,
         y: i32,
@@ -101,8 +181,30 @@ pub enum ActionCommand {
     OpenUrl {
         url: String,
     },
+    MaximizeWindow,
+    MinimizeWindow,
+    RestoreWindow,
     Say {
         text: String,
+    },
+    Callout {
+        x: i32,
+        y: i32,
+        title: String,
+        text: String,
+        duration_ms: u64,
+    },
+    Highlight {
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        label: String,
+        color: String,
+    },
+    ClearInk,
+    Escalate {
+        reason: String,
     },
     Overlay {
         kind: String,
@@ -120,9 +222,15 @@ impl ActionCommand {
         matches!(
             self,
             Self::Say { .. }
+                | Self::Callout { .. }
+                | Self::Highlight { .. }
+                | Self::ClearInk
                 | Self::Overlay { .. }
                 | Self::Move { .. }
                 | Self::Scroll { .. }
+                | Self::OpenApp { .. }
+                | Self::OpenUrl { .. }
+                | Self::MaximizeWindow
                 | Self::Wait { .. }
                 | Self::Noop
         )
@@ -130,7 +238,7 @@ impl ActionCommand {
 
     /// Returns true if this command terminates the current fast burst.
     pub fn is_terminal(&self) -> bool {
-        matches!(self, Self::Done { .. } | Self::Noop)
+        matches!(self, Self::Done { .. } | Self::Noop | Self::Escalate { .. })
     }
 }
 
@@ -196,6 +304,10 @@ pub enum EngineEvent {
     ScreenChanged { seq: u64, changed_ratio: f64 },
     #[serde(rename = "audio.level")]
     AudioLevel { dbfs: f64, speaking: bool },
+    #[serde(rename = "audio.partial")]
+    AudioPartial { text: String },
+    #[serde(rename = "audio.transcript")]
+    AudioTranscript { text: String },
     #[serde(rename = "error")]
     Error { message: String },
 }

@@ -92,7 +92,7 @@ async fn get_config(headers: HeaderMap, State(rt): State<Arc<SkyDiveRuntime>>) -
     if let Err(resp) = check_security(&headers, &rt).await {
         return resp;
     }
-    let cfg = rt.cfg.read().await.clone();
+    let cfg = rt.cfg.read().await.redacted();
     Json(json!({ "ok": true, "config": cfg })).into_response()
 }
 
@@ -106,7 +106,7 @@ async fn update_config(
     }
     let mut cfg = rt.cfg.write().await;
     match cfg.apply_patch(patch) {
-        Ok(()) => Json(json!({ "ok": true, "config": cfg.clone() })).into_response(),
+        Ok(()) => Json(json!({ "ok": true, "config": cfg.redacted() })).into_response(),
         Err(msg) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": msg })),
@@ -176,6 +176,8 @@ async fn input_frame(
         seq,
         width: body.width,
         height: body.height,
+        image_width: body.width,
+        image_height: body.height,
         jpeg,
         captured_at_ms: now_ms(),
         masked: true,
@@ -317,6 +319,8 @@ async fn handle_skydive_session(socket: WebSocket, rt: Arc<SkyDiveRuntime>) {
                             seq: u64::from(seq),
                             width: last_frame_size.0,
                             height: last_frame_size.1,
+                            image_width: last_frame_size.0,
+                            image_height: last_frame_size.1,
                             jpeg: payload.to_vec(),
                             captured_at_ms: now_ms(),
                             masked: true,

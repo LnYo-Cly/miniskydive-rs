@@ -124,6 +124,67 @@ impl SharedMemory {
         lines[start..].join("\n")
     }
 
+    /// Searches archived `history.txt` by optional keyword or 1-based line range `[start_line..=end_line]`,
+    /// enabling Slow Planner long-horizon memory recall even after turns were compacted out of RAM.
+    pub fn recall_history(
+        &self,
+        query: Option<&str>,
+        start_line: Option<usize>,
+        end_line: Option<usize>,
+        max_lines: usize,
+    ) -> String {
+        let path = self.session_dir.join("history.txt");
+        let Ok(raw) = fs::read_to_string(path) else {
+            return "No archived history yet.".to_string();
+        };
+        let all: Vec<&str> = raw.lines().collect();
+        if all.is_empty() {
+            return "Archived history is empty.".to_string();
+        }
+        let q = query
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let lo = start_line.unwrap_or(1).max(1);
+        let hi = end_line.unwrap_or(all.len()).min(all.len());
+        let mut matched: Vec<String> = Vec::new();
+        for (idx, line) in all.iter().enumerate() {
+            let line_no = idx + 1;
+            if line_no < lo || line_no > hi {
+                continue;
+            }
+            if let Some(ref needle) = q
+                && !line.to_ascii_lowercase().contains(needle)
+            {
+                continue;
+            }
+            matched.push(format!("L{line_no}: {line}"));
+        }
+        if matched.is_empty() {
+            return format!(
+                "No history lines matched (total archived lines: {}).",
+                all.len()
+            );
+        }
+        let limit = max_lines.clamp(1, 80);
+        let start = matched.len().saturating_sub(limit);
+        let mut out = format!(
+            "Recalled {}/{} lines (total archived: {}):\n{}",
+            matched.len() - start,
+            matched.len(),
+            all.len(),
+            matched[start..].join("\n")
+        );
+        if out.len() > 6000 {
+            let mut cut = 6000;
+            while !out.is_char_boundary(cut) && cut > 0 {
+                cut -= 1;
+            }
+            out.truncate(cut);
+            out.push_str("\n...[truncated]");
+        }
+        out
+    }
+
     fn maybe_compact(&mut self) {
         let high_water = ((self
             .cfg
@@ -194,6 +255,8 @@ mod tests {
         }
         assert!(mem.turns().len() < 8);
         assert!(mem.turns()[0].text.contains("Compacted earlier"));
+        let recalled = mem.recall_history(Some("step 0"), None, None, 10);
+        assert!(recalled.contains("step 0"));
         let _ = fs::remove_dir_all(tmp);
     }
 }

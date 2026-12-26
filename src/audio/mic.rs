@@ -37,7 +37,7 @@ pub fn start_mic_capture(
             };
             let src_rate = supported.sample_rate();
             let channels = usize::from(supported.channels().max(1));
-            let err_fn = |err| tracing::warn!("microphone stream error: {err}");
+            let err_fn = |err| tracing::debug!("microphone stream error: {err}");
 
             let stream_res = match supported.sample_format() {
                 cpal::SampleFormat::I16 => {

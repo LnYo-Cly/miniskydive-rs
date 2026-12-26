@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MiniSkydive-rs",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "identifier": "io.github.lnyocly.miniskydive",
   "build": {
     "frontendDist": "../ui"
@@ -24,6 +24,81 @@
         "center": false,
         "x": 360,
         "y": 48
+      },
+      {
+        "label": "ink",
+        "title": "MiniSkydive-rs Ink",
+        "url": "ink.html",
+        "width": 160,
+        "height": 160,
+        "visible": false,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false
+      },
+      {
+        "label": "callout",
+        "title": "MiniSkydive-rs Callout",
+        "url": "callout.html",
+        "width": 340,
+        "height": 160,
+        "visible": false,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false
+      },
+      {
+        "label": "highlight",
+        "title": "MiniSkydive-rs Highlight",
+        "url": "highlight.html",
+        "width": 240,
+        "height": 120,
+        "visible": false,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false
+      },
+      {
+        "label": "canvas",
+        "title": "MiniSkydive-rs Canvas",
+        "url": "canvas.html",
+        "width": 1280,
+        "height": 720,
+        "visible": false,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false
+      },
+      {
+        "label": "cursor",
+        "title": "MiniSkydive-rs Cursor",
+        "url": "cursor.html",
+        "width": 136,
+        "height": 44,
+        "visible": false,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false
       }
     ],
     "security": {
