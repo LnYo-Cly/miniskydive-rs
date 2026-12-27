@@ -682,7 +682,7 @@ dependencies = [
 [[package]]
 name = "do-anything"
 version = "0.1.0"
-source = "git+https://github.com/LnYo-Cly/do-anything?branch=main#0e6489778674a9b5382efdbcd21882fea70d5223"
+source = "git+https://github.com/LnYo-Cly/do-anything?branch=main#e7bb29b2ebbd52eebd1ce401e68d3b65deabaacf"
 dependencies = [
  "axuielement",
  "clap",
